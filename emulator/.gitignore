@@ -1,0 +1,18 @@
+# hidden files, excluding gitattributes and gitignore
+.*
+!.gitattributes
+!.gitignore
+
+# data folder
+/data
+/lorawan-devices
+
+# ключи и сертификаты стенда
+/pki/*.key
+/pki/*.crt
+/pki/*.srl
+/research/devices.json
+/research/api_token.txt
+
+# python
+__pycache__/
