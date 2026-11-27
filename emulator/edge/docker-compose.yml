@@ -1,0 +1,24 @@
+# Эмуляция базовой станции: на ней крутится ChirpStack Gateway Bridge.
+# Это ОТДЕЛЬНЫЙ compose-проект и отдельная docker-сеть: к серверу он ходит
+# только через опубликованный порт 8883 (MQTT/TLS), как настоящая БС по сети.
+#
+#   cd edge && GW_ID=0102030405060708 docker compose up -d
+#
+# Эмулятор устройств (../research/sim.py) играет роль радиомодуля + Packet Forwarder
+# и шлёт Semtech UDP на localhost:1700 — это "localhost" самой БС.
+name: lorawan-bs-${GW_ID:-0102030405060708}
+
+services:
+  gateway-bridge:
+    image: chirpstack/chirpstack-gateway-bridge:4
+    command: -c /etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml
+    restart: unless-stopped
+    ports:
+      - "${UDP_PORT:-1700}:1700/udp"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./chirpstack-gateway-bridge.toml:/etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml:ro
+      - ../pki/ca.crt:/etc/chirpstack-gateway-bridge/certs/ca.crt:ro
+      - ../pki/gw-${GW_ID:-0102030405060708}.crt:/etc/chirpstack-gateway-bridge/certs/gw.crt:ro
+      - ../pki/gw-${GW_ID:-0102030405060708}.key:/etc/chirpstack-gateway-bridge/certs/gw.key:ro

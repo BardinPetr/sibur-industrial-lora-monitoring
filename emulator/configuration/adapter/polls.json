@@ -1,0 +1,34 @@
+{
+  "_comment": [
+    "Соответствие 'номер настройки в конфигураторе Вега -> что опрашивается' для каждого СИ-23-485.",
+    "settings[i] = настройка с порядковым номером i (байт 1 кадра Вега, отсчёт с 0).",
+    "Порядок обязан совпадать с порядком настроек в Vega LoRaWAN Configurator на устройстве.",
+    "data_format: 'registers_be' — в поле данных только значения регистров, по 2 байта big-endian (как в Modbus);",
+    "             'modbus_rtu'   — в поле данных полный ответ Modbus RTU: адрес, функция, счётчик байт, регистры, CRC16.",
+    "Значения ниже взяты из демо-данных сокомандников (messages.json)."
+  ],
+  "devices": {
+    "0011223344556601": {
+      "device_id": "si23-demo-a",
+      "data_format": "registers_be",
+      "settings": [
+        {"poll_id": "cc01-env",   "start_address": 256, "count": 2},
+        {"poll_id": "cc01-flags", "start_address": 258, "count": 1},
+        {"poll_id": "cc14-env",   "start_address": 464, "count": 2},
+        {"poll_id": "cc14-flags", "start_address": 466, "count": 1},
+        {"poll_id": "room-env",   "start_address": 0,   "count": 9},
+        {"poll_id": "room-flags", "start_address": 9,   "count": 1}
+      ]
+    },
+    "0011223344556602": {
+      "device_id": "si23-demo-b",
+      "data_format": "registers_be",
+      "settings": [
+        {"poll_id": "rc01-full", "start_address": 512, "count": 4},
+        {"poll_id": "rc03-full", "start_address": 544, "count": 4},
+        {"poll_id": "pc01-full", "start_address": 768, "count": 15},
+        {"poll_id": "pc02-full", "start_address": 800, "count": 15}
+      ]
+    }
+  }
+}
