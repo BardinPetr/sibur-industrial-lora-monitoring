@@ -89,21 +89,21 @@ reset role;
 -- hypertable от суперпользователя (роль sibur обычно без прав на create_hypertable)
 select create_hypertable('sibur.measurements', 'measured_at', if_not_exists => true);
 
--- Сид: одно производство / шкаф и два учебных DevEUI из research/devices.json
+-- Сид: производство / шкаф и DevEUI из polls.json
 set role sibur;
 
 insert into sibur.productions (name, description)
-values ('стенд', 'учебное производство');
+values ('стенд', 'тестовый стенд');
 
 insert into sibur.rooms (production_id, name)
 values (1, 'цех-1');
 
 insert into sibur.cabinets (room_id, name, description)
-values (1, 'шкаф-1', 'эмулятор sim.py --cabinet');
+values (1, 'cc01', 'шкаф управления');
 
 insert into sibur.instances (name, description, dev_eui) values
-    ('СИ-23 #1', 'учебный', decode('0011223344556601', 'hex')),
-    ('СИ-23 #2', 'учебный', decode('0011223344556602', 'hex'));
+    ('СИ-23 cc01', 'конвертер шкафа cc01', decode('0011223344556601', 'hex')),
+    ('СИ-23 rc01', 'конвертер шкафа rc01', decode('0011223344556602', 'hex'));
 
 insert into sibur.parameters (name, data_type, unit) values
     ('temperature', 'float', 'C'),
@@ -117,9 +117,5 @@ insert into sibur.instance_parameters (instance_id, parameter_id, description) v
 insert into sibur.measurement_point (cabinet_id, instance_id, name) values
     (1, 1, 'точка-1'),
     (1, 2, 'точка-2');
-
--- Маркер «наша часть жива»: ChirpStack не должен это стереть
-insert into sibur.measurements (instance_parameter_id, value_float, received_at, measured_at)
-values (1, 21.5, now(), now());
 
 reset role;

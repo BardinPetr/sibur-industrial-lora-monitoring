@@ -1,4 +1,12 @@
 services:
+  # Сертификаты MQTT/TLS, если их ещё нет в ./pki
+  pki:
+    image: alpine:3.21
+    restart: "no"
+    volumes:
+      - ./pki:/pki
+    entrypoint: ["/bin/sh", "/pki/docker-entrypoint.sh"]
+
   chirpstack:
     image: chirpstack/chirpstack:4
     command: -c /etc/chirpstack
@@ -25,8 +33,6 @@ services:
     depends_on:
       - chirpstack
 
-  # Одна Timescale на стенд: public = ChirpStack, schema sibur = Даниил,
-  # database chirpstack_as = event_up (интеграция, иначе столкновение миграций).
   postgres:
     image: timescale/timescaledb:2.17.2-pg14
     restart: unless-stopped
@@ -50,18 +56,36 @@ services:
   mosquitto:
     image: eclipse-mosquitto:2
     restart: unless-stopped
+    depends_on:
+      pki:
+        condition: service_completed_successfully
     ports:
-      - "127.0.0.1:1883:1883"   # внутренний, без аутентификации — только локально
-      - "8883:8883"             # MQTT over TLS + клиентские сертификаты, сюда ходят БС
+      - "127.0.0.1:1883:1883"
+      - "8883:8883"
     volumes:
       - ./configuration/mosquitto/config/:/mosquitto/config/
-      - ./pki/ca.crt:/mosquitto/certs/ca.crt:ro
-      - ./pki/broker.crt:/mosquitto/certs/broker.crt:ro
-      - ./pki/broker.key:/mosquitto/certs/broker.key:ro
+      - ./pki:/mosquitto/certs:ro
 
-  # Сборка регистров СИ-23-485 из кадров Вега -> MQTT sibur/registers/... (сокомандникам) и Kafka (озеро).
+  # Packet Forwarder БС (или эмулятор) → UDP 1700 → MQTT/TLS к брокеру.
+  gateway-bridge:
+    image: chirpstack/chirpstack-gateway-bridge:4
+    command: -c /etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml
+    restart: unless-stopped
+    depends_on:
+      pki:
+        condition: service_completed_successfully
+      mosquitto:
+        condition: service_started
+    ports:
+      - "${UDP_PORT:-1700}:1700/udp"
+    volumes:
+      - ./configuration/gateway-bridge/chirpstack-gateway-bridge.toml:/etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml:ro
+      - ./pki:/certs:ro
+
   adapter:
-    build: ./adapter
+    build:
+      context: .
+      dockerfile: adapter/Dockerfile
     restart: unless-stopped
     volumes:
       - ./configuration/adapter/polls.json:/etc/adapter/polls.json:ro
@@ -69,14 +93,12 @@ services:
       - MQTT_HOST=mosquitto
       - KAFKA_BOOTSTRAP=kafka:9092
       - KAFKA_TOPIC=lorawan.registers
-      - OUT_TOPIC=sibur/registers/{device_id}/{poll_id}
-      - POLL_FPORTS=2   # 4 — прозрачный канал (ответы на Modbus-команды), его разбирает sibur_chirpstack.SI23
+      - OUT_TOPIC=device/{device_id}/{poll_id}
+      - POLL_FPORTS=1,2
     depends_on:
       - mosquitto
       - kafka
 
-  # Kafka в режиме KRaft (без ZooKeeper), один узел. Отсюда озеро Vertica забирает данные.
-  # С хоста: localhost:9094.
   kafka:
     image: apache/kafka:3.9.0
     restart: unless-stopped

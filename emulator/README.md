@@ -1,261 +1,265 @@
-# Стенд ChirpStack
+# Стенд ChirpStack (СИБУР)
 
-Маленький контур, чтобы понять ChirpStack и потом повторить это на заводе с живыми БС и СИ-23.
-
-Три куска:
-
-1. **ChirpStack** — сетевой сервер LoRaWAN (ключи, Join, расшифровка, очередь команд вниз).
-2. **БС** — `edge/`: Gateway Bridge. Принимает радиокадры по UDP и отдаёт их ChirpStack по MQTT/TLS.
-3. **Наш код** — `python -m sibur_chirpstack`: завести устройство, слушать пакеты, отправить команду.
-
-Эмулятор `research/sim.py --cabinet` на время тестов играет шкаф + СИ-23 + радио. На заводе его нет.
+Шкаф с датчиками держит таблицу **Modbus RTU**. Конвертер **СИ-23-485** её опрашивает и шлёт LoRaWAN. **Вега БС-2.2** (Packet Forwarder) отдаёт UDP `:1700` на этот сервер. ChirpStack принимает, расшифровывает **OTAA** (ABP с фиксированными ключами на предприятии ИБ запретил), адаптер кладёт показания в MQTT для SCADA и в Kafka для озера.
 
 ```
-шкаф / СИ-23 / радио     сейчас это sim.py
-        │ UDP :1700 (:1701 … для второй БС)
-       БС (edge) × N
-        │ MQTT/TLS :8883 + клиентский сертификат
-    ChirpStack
-        │
-        ├─ веб / gRPC :8080   ← завести устройство, послать команду
-        ├─ REST :8090         ← тот же API через HTTP (опционально)
-        ├─ MQTT :1883         ← «что-то пришло» (события приложений)
-        └─ Timescale :5433
-              ├─ DB chirpstack / schema public  ← device, gateway (ядро)
-              ├─ DB chirpstack / schema sibur   ← производства / шкафы / измерения
-              └─ DB chirpstack_as               ← event_up (пакеты; отдельная database)
-              │
-           adapter → MQTT sibur/registers/…  (+ Kafka → озеро, если нужно)
+датчики ──Modbus RTU──► шкаф (edge) ──RS-485──► СИ-23-485
+                                              │ LoRaWAN OTAA
+                                         Вега БС-2.2  Packet Forwarder
+                                              │ UDP :1700
+                         Gateway Bridge (этот compose)
+                                              │ MQTT/TLS
+                                         ChirpStack  :8080
+                                              ├─ MQTT  pir4400/…/device/cc01/rx   (SCADA)
+                                              └─ Kafka lorawan.registers          (Vertica)
 ```
+
+Эмулятор (`research/sim.py`) подменяет шкаф+СИ-23+радио и бьёт в тот же UDP `:1700`. Compose тот же, что на тестовом стенде.
+
+| Что | Зачем |
+| --- | --- |
+| DevEUI + AppKey СИ-23 | OTAA в ChirpStack (API или веб), из конфигуратора Вега |
+| Сертификат `bridge.crt` | мост в compose → MQTT |
+| Сертификат `gw-<id>.crt` | только если мост стоит **на** БС (`edge/`) |
 
 ---
 
-## Поднять у себя
+## Общее: поднять сервер
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-./pki/gen-certs.sh
-# initdb только на пустом томе; после смены Postgres→Timescale:
-docker compose down -v && docker compose up -d
+cd emulator
+docker compose up -d
 ```
 
-Открой http://localhost:8080 (admin/admin) → **Network Server → API keys → Add**.  
-Ключ сохрани в `research/api_token.txt`. Нужен ключ сервера, не тенанта.  
-После `docker compose down -v` база пустая — ключ нужно создать заново.
+Сертификаты MQTT в `pki/` создаются сами при первом старте (шлюз по умолчанию `0102030405060708`).
 
-```bash
-(cd edge && GW_ID=0102030405060708 docker compose up -d)
-.venv/bin/python -m sibur_chirpstack provision -n 2
-```
+Веб: http://localhost:8080 — `admin` / `admin`.
 
-Готово: шлюз, два тестовых устройства, приложение `sibur-sim`, профиль `si-23-485-ru864`.
+Порты:
 
-Порты с хоста: веб/gRPC `8080`, REST `8090`, MQTT без TLS `1883`, MQTT/TLS для БС `8883`, Timescale `5433`, Kafka `9094`.
+| Порт | Зачем |
+| --- | --- |
+| `8080` | веб ChirpStack |
+| `8090` | REST API |
+| `1700/udp` | Packet Forwarder Вега БС / эмулятор → мост |
+| `8883` | MQTT/TLS (мост в compose или мост на БС) |
+| `1883` | MQTT без TLS, только localhost |
+| `5433` | Timescale |
+| `9094` | Kafka |
+
+Стоп: `docker compose down`. Сброс базы: `docker compose down -v`.
 
 ---
 
-## Как пользоваться
+## Как в эмуляторе
 
-Сначала включи «шкаф» (отдельный терминал):
+Железа нет. `sim.py` — шкаф + СИ-23 + Packet Forwarder → UDP `1700`.
+
+### 1. Сервер
 
 ```bash
-python3 research/sim.py --region ru864 --devices-file research/devices.json \
+docker compose up -d
+```
+
+### 2. Шлюз, профиль, устройства
+
+Через веб: http://localhost:8080 — шлюз `0102030405060708`, профиль RU864 / Class C / кодек `configuration/codecs/si-23-485.js`, устройства `0011223344556601` и `0011223344556602` (как в `polls.json`). AppKey сохрани в `research/devices.json` — эмулятор читает те же ключи.
+
+Без веба — [раздел API](#без-веба-api-chirpstack): `provision -n 2` сам создаст шлюз, профиль, приложение и два устройства и запишет `research/devices.json`.
+
+### 3. Включить «шкаф»
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # если ещё нет
+.venv/bin/python research/sim.py --devices-file research/devices.json \
     --polls configuration/adapter/polls.json --cabinet --interval 30
 ```
 
-Должно появиться `JoinAccept OK` и `шкаф запущен`.
+В логе: `JoinAccept OK`, `шкаф запущен`. Адаптер пишет SCADA-топики `pir4400/cr110/device/cc01/rx` (`$.object.temperature`) и Kafka `lorawan.registers`.
 
-Дальше в другом терминале:
+### Несколько эмулированных БС
 
-```bash
-# кто в сети
-.venv/bin/python -m sibur_chirpstack devices
-
-# подробно об одном устройстве
-.venv/bin/python -m sibur_chirpstack device 0011223344556601
-
-# входящие пакеты (MQTT)
-.venv/bin/python -m sibur_chirpstack listen
-
-# команда вниз (gRPC кладёт в очередь, MQTT говорит, что БС взяла)
-.venv/bin/python -m sibur_chirpstack send 0011223344556601 00 --fport 10 --confirmed
-
-# очередь downlink'ов
-.venv/bin/python -m sibur_chirpstack queue 0011223344556601
-.venv/bin/python -m sibur_chirpstack queue 0011223344556601 --flush
-
-# прочитать / записать регистры шкафа (прозрачный канал, FPort 4)
-.venv/bin/python -m sibur_chirpstack modbus-read 0011223344556601 256 2
-.venv/bin/python -m sibur_chirpstack modbus-write 0011223344556601 256 1000
-
-# завести / перепривязать / удалить устройство
-.venv/bin/python -m sibur_chirpstack add 00112233445566aa --app sibur-sim --profile si-23-485-ru864
-.venv/bin/python -m sibur_chirpstack move 00112233445566aa --app sibur-sim
-.venv/bin/python -m sibur_chirpstack rm 00112233445566aa
-```
-
-Это и есть вся обвязка:
-
-- **входящие** — `listen` (MQTT);
-- **исходящие** — `send` (gRPC + MQTT);
-- **устройства** — `add` / `move` / `rm` (gRPC).
-
-Токен: `research/api_token.txt` (или `CHIRPSTACK_TOKEN` / `CHIRPSTACK_TOKEN_FILE`).  
-В коде то же самое: `ChirpStackAPI` = gRPC, `ChirpStackMQTT` = события.
-
-```python
-from sibur_chirpstack import ChirpStackAPI, ChirpStackMQTT, Settings
-
-with ChirpStackAPI.from_env(Settings()) as cs:
-    print(cs.list_devices(cs.find_application(cs.get_tenant()[0], "sibur-sim")))
-
-with ChirpStackMQTT.from_env(Settings()) as mq:
-    ev = mq.wait_for("up", "0011223344556601", timeout=60)
-```
-
-REST на `:8090` — тот же ChirpStack API через HTTP; наш CLI его не использует, но curl/Swagger удобны для отладки.
-
----
-
-## Несколько БС
-
-Каждая БС — отдельный `edge/` compose (своя сеть, свой UDP-порт, свой сертификат с CN = Gateway ID). ChirpStack склеивает копии одного кадра в один uplink с несколькими `rxInfo`.
+Мост в корневом compose — **одна** БС (`0102030405060708`, UDP `1700`). Вторая и дальше — отдельные контейнеры `edge/`, как настоящие БС по MQTT/TLS.
 
 ```bash
-# сертификат второй БС (если ещё нет)
-./pki/gen-certs.sh 0a0b0c0d0e0f1011
-
-# вторая БС на UDP 1701
+docker compose run --rm pki 0a0b0c0d0e0f1011
 (cd edge && GW_ID=0a0b0c0d0e0f1011 UDP_PORT=1701 docker compose up -d)
+```
 
-# зарегистрировать обе в ChirpStack
-.venv/bin/python -m sibur_chirpstack provision -n 2 --also-gw 0a0b0c0d0e0f1011
+Шлюз `0a0b0c0d0e0f1011` — в веб или `provision --also-gw 0a0b0c0d0e0f1011`. Эмулятор шлёт один кадр в обе БС:
 
-# эмулятор шлёт один кадр в обе БС
-python3 research/sim.py --region ru864 --devices-file research/devices.json \
+```bash
+.venv/bin/python research/sim.py --devices-file research/devices.json \
     --polls configuration/adapter/polls.json --cabinet --interval 30 \
     --gw-eui 0102030405060708 --port 1700 \
     --also-gw 0a0b0c0d0e0f1011:1701
 ```
 
-Проверка: `.venv/bin/pytest -v tests/test_multi_gw.py`.
+ChirpStack склеит копии в один uplink с несколькими `rxInfo`.
+
+Стоп второй БС: `(cd edge && GW_ID=0a0b0c0d0e0f1011 docker compose down)`.
 
 ---
 
-## Общая Timescale
+## Как на практике (тестовый стенд)
 
-Один сервер Timescale, без ETL «ChirpStack записал → мы переписали».
+Как в ТЗ: сенсоры → edge с таблицей Modbus RTU → СИ-23-485 → Вега БС-2.2 с Packet Forwarder → **UDP 1700 этого сервера**. Эмулятор не запускаешь.
 
-| Куда | Кто пишет | Что |
+### 1. Сервер
+
+```bash
+cd emulator
+docker compose up -d
+```
+
+Профиль и приложение — один раз, через [API](#без-веба-api-chirpstack) или веб (RU864, Class C, кодек `si-23-485.js`). В ChirpStack заведи Gateway ID с шильдика БС (в дампе предприятия был `785ee8fffe201bec`).
+
+### 2. Базовая станция Вега БС-2.2
+
+Packet Forwarder на БС: сервер = IP этой машины, порт **1700**. Несколько БС бьют в один мост в compose.
+
+В ChirpStack — запись шлюза с **тем же** Gateway ID, что в Packet Forwarder. Без записи кадры до MQTT дойдут, ChirpStack их отбросит.
+
+Если мост ставят **на саму БС** (MQTT/TLS на `:8883` вместо UDP наружу): сертификат `docker compose run --rm pki <GATEWAY_ID>`, файлы на БС, шаблон `edge/chirpstack-gateway-bridge.toml`.
+
+### 3. Каждое СИ-23-485
+
+В конфигураторе Вега снимаешь DevEUI и AppKey. В ChirpStack устройство и OTAA-ключ — через API (команда `add` или REST), не через SQL.
+
+В `configuration/adapter/polls.json` добавь этот DevEUI и список опросов **в том же порядке**, что настройки в конфигураторе. Перезапуск адаптера: `docker compose up -d adapter`.
+
+На первом живом кадре: регион RU864, класс C, OTAA. FPort периодики на предприятии встречался **1**; адаптер слушает 1 и 2. Прозрачный Modbus — FPort 4.
+
+`gateway/…/event/up` с `phyPayload` — это ещё шифр, **не** вход для БД. БД/SCADA берут MQTT адаптера или `application/…/event/up` (поле `data`).
+
+---
+
+## Адаптер и база
+
+Адаптер: расшифрованный кадр Вега → MQTT (SCADA, `$.object.*`) и Kafka `lorawan.registers` (плоские регистры + метаданные пакета). Топики и имена полей — в `polls.json`.
+
+Timescale один. Init в `configuration/postgresql/initdb/` накатывается только на пустой том.
+
+| Куда | Кто | Что |
 | --- | --- | --- |
 | DB `chirpstack`, schema `public` | ChirpStack | устройства, БС |
-| DB `chirpstack`, schema `sibur` | Даниил | производства, шкафы, измерения |
-| DB `chirpstack_as` | ChirpStack (интеграция) | `event_up` и др. пакеты |
-
-`chirpstack_as` — отдельная **database**, не schema: у ядра и интеграции свои Diesel-миграции, в одну database нельзя. Это не копия по MQTT — ChirpStack сам пишет пакеты туда (`integration.enabled = mqtt + postgresql`). MQTT остаётся сигналом в реальном времени.
-
-Роль `chirpstack` не имеет прав на schema `sibur`. JOIN устройств:
-
-```sql
-select i.name, encode(i.dev_eui,'hex'), d.last_seen_at
-from sibur.instances i
-join public.device d on d.dev_eui = i.dev_eui;
-```
-
-Проверка после `provision` и хотя бы одного uplink:
+| DB `chirpstack`, schema `sibur` | прикладной код | производства / шкафы / измерения |
+| DB `chirpstack_as` | ChirpStack | пакеты `event_up` |
 
 ```bash
-./research/check_shared_db.sh
-```
-
-Подключение с хоста: `localhost:5433`, пользователи `postgres` / `chirpstack` / `sibur` / `chirpstack_as` (пароль = имя роли, у postgres — `postgres`).
-
-Init-скрипты: `configuration/postgresql/initdb/` (`001` расширения, `002` роли + schema `sibur` + сид, `003` database `chirpstack_as`). Накатываются **только** на пустой том — после правок нужен `docker compose down -v`.
-
-### Как работать со schema `sibur`
-
-Это **не** API ChirpStack и не то, куда пишет наш CLI. CLI ходит в ChirpStack по gRPC. Schema `sibur` — «наша» прикладная модель (производства → комнаты → шкафы → экземпляры СИ-23 → измерения). Её наполняет / читает код Даниила (или ты руками на стенде).
-
-Подключись ролью `sibur` к database `chirpstack`:
-
-```bash
-# из контейнера
 docker compose exec postgres psql -U sibur -d chirpstack
-
-# с хоста (если есть клиент psql)
-psql "postgres://sibur:sibur@127.0.0.1:5433/chirpstack"
 ```
 
-В DBeaver / DataGrip: host `127.0.0.1`, port `5433`, database `chirpstack`, user/password `sibur`/`sibur`. Таблицы смотри в schema `sibur` (не `public`).
-
-Иерархия (уже засеяна init-скриптом):
-
-```
-productions → rooms → cabinets
-instances (dev_eui → public.device) ←→ parameters → instance_parameters → measurements
-measurement_point связывает шкаф и instance
-```
-
-Мост к LoRaWAN — колонка `instances.dev_eui` (= `public.device.dev_eui` у ChirpStack). После `provision` JOIN сходится:
-
-```sql
--- кто у нас и когда ChirpStack видел устройство
-select i.name, encode(i.dev_eui, 'hex') as deveui, d.last_seen_at
-from sibur.instances i
-left join public.device d on d.dev_eui = i.dev_eui;
-
--- записать измерение (роль sibur)
-insert into sibur.measurements
-  (instance_parameter_id, value_float, received_at, measured_at)
-values (1, 22.3, now(), now());
-
--- пакеты LoRa — в другой database
--- \c chirpstack_as   (роль chirpstack_as)
--- select trim(dev_eui), f_port, time from event_up order by time desc limit 10;
-```
-
-Роль `chirpstack` schema `sibur` **не пишет** (и не должна) — так и задумано. Писать/менять таблицы `sibur.*` только под `sibur` (или `postgres`).
+С хоста: `localhost:5433`, роли `postgres` / `chirpstack` / `sibur` / `chirpstack_as` (пароль = имя роли, у postgres — `postgres`).
 
 ---
 
-## На заводе
+## Без веба: API ChirpStack
 
-Эмулятор не запускаешь. На каждой реальной БС ставишь Gateway Bridge как в `edge/` (свой сертификат, CN = Gateway ID). В ChirpStack:
+Устройства, AppKey и шлюзы в SQL ChirpStack не вставляй: ключи лежат отдельно, сессия в Redis. Пиши через API — тот же, что использует веб.
 
-```bash
-.venv/bin/python -m sibur_chirpstack add <настоящий DevEUI> \
-    --app sibur-sim --profile si-23-485-ru864 --app-key <AppKey из конфигуратора>
-```
-
-Регион RU864, класс C, FPort опроса 2 и команд 4 — так на стенде. На первом живом кадре сверь, что так и есть.
-
-Подробнее: [docs/zhelezo.md](docs/zhelezo.md).
-
----
-
-## Тесты
-
-```bash
-.venv/bin/pytest -v tests/test_offline.py          # без Docker
-.venv/bin/pytest -v tests/test_stand.py             # нужен поднятый стенд + одна БС + токен
-.venv/bin/pytest -v tests/test_multi_gw.py          # две БС (см. выше)
-```
-
----
-
-## Файлы
-
-| | |
+| Порт | Протокол |
 | --- | --- |
-| `docker-compose.yml` | ChirpStack, MQTT, Timescale, адаптер, Kafka |
-| `configuration/postgresql/initdb/` | Timescale, schema `sibur`, DB `chirpstack_as` |
-| `research/check_shared_db.sh` | sibur цел + JOIN + event_up |
-| `edge/` | одна «БС» (поднимай несколько раз с разными `GW_ID` / `UDP_PORT`) |
-| `sibur_chirpstack/` | CLI и Python API (gRPC + MQTT) |
-| `research/sim.py` | эмулятор шкафа |
-| `adapter/` | кадр Вега → регистры в MQTT (+ Kafka) |
-| `configuration/adapter/polls.json` | какие регистры у какого DevEUI |
-| `pki/` | CA и сертификаты БС (`./pki/gen-certs.sh [GW_ID…]`) |
+| `8080` | gRPC (предпочтительный) |
+| `8090` | REST-прокси, Swagger: http://localhost:8090 |
 
-Стоп: `docker compose down && (cd edge && docker compose down)`  
-(для второй БС — ещё раз с её `GW_ID`).
+Один раз нужен API-ключ **сервера** (не тенанта): веб **Network Server → API keys → Add**, либо после логина в UI. Сохрани в `research/api_token.txt` или в `CHIRPSTACK_TOKEN`. Дальше веб не нужен.
+
+### CLI (gRPC)
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+# стенд целиком: шлюз 0102030405060708, профиль si-23-485-ru864,
+# приложение sibur-sim, n устройств, ключи → research/devices.json
+.venv/bin/python -m sibur_chirpstack provision -n 2
+.venv/bin/python -m sibur_chirpstack provision -n 2 --also-gw 0a0b0c0d0e0f1011
+
+# практика: живой Gateway ID и СИ-23 с Веги
+.venv/bin/python -m sibur_chirpstack provision -n 0 --gw a1b2c3d4e5f60708
+.venv/bin/python -m sibur_chirpstack add aabbccddeeff0011 \
+    --app sibur-sim --profile si-23-485-ru864 \
+    --app-key <AppKey_из_конфигуратора>
+```
+
+`add` без `--app-key` сгенерирует ключ и напечатает его.
+
+```bash
+.venv/bin/python -m sibur_chirpstack devices
+.venv/bin/python -m sibur_chirpstack device aabbccddeeff0011
+.venv/bin/python -m sibur_chirpstack listen
+.venv/bin/python -m sibur_chirpstack send aabbccddeeff0011 00 --fport 10 --confirmed
+.venv/bin/python -m sibur_chirpstack modbus-read aabbccddeeff0011 256 2
+```
+
+Из своего кода:
+
+```python
+from sibur_chirpstack import ChirpStackAPI, Settings
+
+with ChirpStackAPI.from_env(Settings()) as cs:
+    tenant = cs.default_tenant_id()
+    cs.ensure_gateway("a1b2c3d4e5f60708", tenant)
+    app = cs.ensure_application(tenant, "sibur-sim")
+    profile = cs.find_device_profile(tenant, "si-23-485-ru864")
+    cs.ensure_device("aabbccddeeff0011", app, profile, name="si-23-1")
+    cs.set_otaa_keys("aabbccddeeff0011", "00112233445566778899aabbccddeeff")
+```
+
+Для LoRaWAN **1.0.x** (наш профиль) AppKey в ChirpStack v4 кладётся в поле `nwk_key`. Обёртка `set_otaa_keys` это делает сама.
+
+### REST (curl)
+
+Заголовок: `Authorization: Bearer <API_KEY>`. База: `http://localhost:8090`.
+
+```bash
+export TOKEN='...'   # из api_token.txt
+export CS=http://localhost:8090
+H=(-H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json")
+
+# тенант (на стенде один)
+curl -s "${H[@]}" "$CS/api/tenants?limit=1"
+# запомни id → TENANT
+
+# шлюз
+curl -s -X POST "${H[@]}" "$CS/api/gateways" -d '{
+  "gateway": {
+    "gatewayId": "a1b2c3d4e5f60708",
+    "name": "bs-1",
+    "tenantId": "'"$TENANT"'",
+    "statsInterval": 30
+  }
+}'
+
+# приложение (если ещё нет)
+curl -s -X POST "${H[@]}" "$CS/api/applications" -d '{
+  "application": {"tenantId": "'"$TENANT"'", "name": "sibur-sim"}
+}'
+# запомни id → APP
+
+# список профилей (профиль удобнее создать CLI provision — туда входит кодек)
+curl -s "${H[@]}" "$CS/api/device-profiles?limit=20&tenantId=$TENANT"
+# запомни id → PROFILE
+
+# устройство
+curl -s -X POST "${H[@]}" "$CS/api/devices" -d '{
+  "device": {
+    "devEui": "aabbccddeeff0011",
+    "name": "si-23-1",
+    "applicationId": "'"$APP"'",
+    "deviceProfileId": "'"$PROFILE"'",
+    "joinEui": "0000000000000000"
+  }
+}'
+
+# OTAA AppKey (LoRaWAN 1.0.x — поле nwkKey, 32 hex-символа)
+curl -s -X POST "${H[@]}" "$CS/api/devices/aabbccddeeff0011/keys" -d '{
+  "deviceKeys": {
+    "nwkKey": "00112233445566778899aabbccddeeff",
+    "appKey": "00000000000000000000000000000000"
+  }
+}'
+```
+
+Профиль с кодеком проще один раз создать через `provision` (читает `configuration/codecs/si-23-485.js`). Повторять для каждого устройства не нужно.
+

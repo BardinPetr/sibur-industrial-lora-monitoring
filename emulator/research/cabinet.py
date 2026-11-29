@@ -1,15 +1,4 @@
-"""«Шкаф» за СИ-23-485: Modbus-ведомый с картой регистров, которого опрашивает конвертор Вега.
-
-Используется эмулятором (sim.py --cabinet). Что умеет:
-  * карта регистров строится из polls.json (какие адреса опрашиваются) и заполняется первыми
-    значениями из демо-данных сокомандников (research/fixtures/messages.json);
-  * tick() — показания «живут»: аналоговые регистры (температура/влажность и т. п., int16 в сотых)
-    медленно дрейфуют, регистры флагов (*-flags) не меняются сами;
-  * periodic_frames() — кадры Вега периодического опроса по всем настройкам (как настроено в конфигураторе);
-  * handle_modbus() — запрос Modbus RTU, пришедший downlink'ом через прозрачный канал -> ответ RTU.
-    Запись (0x06/0x10) меняет карту регистров, и следующий периодический опрос это покажет.
-"""
-import json
+"""Шкаф за СИ-23-485: карта регистров из polls.json, дрейф аналогов, Modbus RTU на downlink."""
 import os
 import random
 import struct
@@ -21,7 +10,7 @@ from sibur_chirpstack.vega import build_frames  # noqa: E402
 
 
 class Cabinet:
-    def __init__(self, device_id, cfg, fixtures=(), slave=1, seed=None):
+    def __init__(self, device_id, cfg, slave=1, seed=None):
         self.device_id = device_id
         self.settings = cfg["settings"]
         self.slave = slave
@@ -33,11 +22,6 @@ class Cabinet:
                 self.registers[a] = 0
                 if "flag" not in s["poll_id"]:
                     self.analog.add(a)
-        for m in fixtures:  # первые встретившиеся значения из демо-данных — стартовое состояние
-            if m["device_id"] == device_id:
-                for a, v in m["registers"].items():
-                    if self.registers.get(int(a)) == 0:
-                        self.registers[int(a)] = v
 
     def tick(self):
         for a in self.analog:

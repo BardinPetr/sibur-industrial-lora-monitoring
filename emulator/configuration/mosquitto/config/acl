@@ -1,3 +1,6 @@
-# %u = CN клиентского сертификата = Gateway ID базовой станции.
-# БС может публиковать события/состояние и подписываться на команды только для себя.
+# Мост на сервере (compose): CN=gateway-bridge, топики всех БС.
+user gateway-bridge
+topic readwrite gateway/#
+
+# Мост на самой БС: CN сертификата = Gateway ID, только свои топики.
 pattern readwrite gateway/%u/#

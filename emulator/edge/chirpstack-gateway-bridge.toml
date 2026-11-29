@@ -25,7 +25,7 @@ marshaler="json"   # для читаемости на стенде; в прод�
     type="generic"
 
       [integration.mqtt.auth.generic]
-      # Адрес центрального брокера. На реальной БС — DNS-имя/IP сервера.
+      # Адрес центрального брокера. На реальной БС замени на ssl://<IP-сервера>:8883
       servers=["ssl://host.docker.internal:8883"]
       username=""
       password=""

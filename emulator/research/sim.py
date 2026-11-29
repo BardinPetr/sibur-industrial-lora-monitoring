@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Эмулятор: Packet Forwarder + СИ-23 + (в --cabinet) шкаф. На заводе не нужен.
 
-    python3 sim.py --region ru864 --devices-file devices.json \
+    python3 sim.py --devices-file devices.json \
         --polls ../configuration/adapter/polls.json --cabinet --interval 30
 """
 import argparse
@@ -12,7 +12,6 @@ import random
 import select
 import socket
 import struct
-import sys
 import time
 
 from cryptography.hazmat.primitives.cmac import CMAC
@@ -25,7 +24,6 @@ APP_KEY = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
 
 # Каналы uplink и параметры RX2 по региону (должны совпадать с region_*.toml ChirpStack и global_conf.json БС)
 REGIONS = {
-    "eu868": {"up": [868.1, 868.3, 868.5]},
     "ru864": {"up": [868.9, 869.1]},
 }
 
@@ -274,12 +272,11 @@ def main():
     p.add_argument("--gw-eui", default=GW_EUI.hex(), help="Gateway ID основной эмулируемой БС")
     p.add_argument("--also-gw", action="append", default=[], metavar="EUI:PORT[:RSSI]",
                    help="ещё одна БС слышит тот же эфир (можно повторять); для проверки дедупа ChirpStack")
-    p.add_argument("--region", choices=REGIONS, default="eu868")
+    p.add_argument("--region", choices=REGIONS, default="ru864")
     p.add_argument("--devices-file", help="JSON с DevEUI/AppKey (пишет provision)")
     p.add_argument("--uplinks", type=int, default=5, help="сколько uplink'ов на каждое устройство")
     p.add_argument("--interval", type=float, default=5, help="пауза между раундами, с")
     p.add_argument("--confirmed", action="store_true")
-    p.add_argument("--replay", help="messages.json: опросы регистров, которые отправить кадрами Вега СИ-23-485")
     p.add_argument("--polls", help="polls.json адаптера: DevEUI -> device_id и номера настроек")
     p.add_argument("--max-chunk", type=int, default=39, help="макс. байт данных в одном кадре Вега (1..39)")
     p.add_argument("--fport", type=int, default=2, help="FPort периодических кадров Вега")
@@ -288,8 +285,6 @@ def main():
     p.add_argument("--cmd-fport", type=int, default=4, help="FPort прозрачного канала (команды Modbus и ответы)")
     p.add_argument("--slave", type=int, default=1, help="адрес Modbus-ведомого в шкафу")
     p.add_argument("--duration", type=float, default=0, help="сколько секунд работать в режиме шкафа (0 — пока не Ctrl+C)")
-    p.add_argument("--fixtures", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "messages.json"),
-                   help="откуда брать стартовые значения регистров шкафа")
     a = p.parse_args()
 
     extras = []
@@ -326,10 +321,6 @@ def main():
             gw.keepalive()
             time.sleep(0.2)
 
-    if a.replay:
-        replay_vega(a, devices, send, pause)
-        return
-
     for n in range(a.uplinks):
         for i, dev in enumerate(devices):
             temp = int((21.5 + i * 2 + n * 0.3) * 100)
@@ -337,32 +328,6 @@ def main():
         if n + 1 < a.uplinks:
             pause()
 
-
-def replay_vega(a, devices, send, pause):
-    """Каждый опрос из messages.json -> регистры подряд от start_address (uint16 BE) -> кадр(ы) Вега."""
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "adapter"))
-    from vega import build_frames
-    if not a.polls:
-        raise SystemExit("--replay требует --polls")
-    polls = json.load(open(a.polls))["devices"]
-    by_id = {}
-    for dev in devices:
-        cfg = polls.get(dev.dev_eui.hex())
-        if cfg:
-            by_id[cfg["device_id"]] = (dev, cfg)
-    for m in json.load(open(a.replay)):
-        if m["device_id"] not in by_id:
-            log("SIM", f"{m['event_id']}: устройства {m['device_id']} нет в devices-file/polls, пропуск")
-            continue
-        dev, cfg = by_id[m["device_id"]]
-        idx, s = next((i, s) for i, s in enumerate(cfg["settings"]) if s["poll_id"] == m["poll_id"])
-        regs = [m["registers"][str(s["start_address"] + k)] for k in range(s["count"])]
-        frames = build_frames(idx, struct.pack(f">{len(regs)}H", *regs), a.max_chunk)
-        log("SIM", f"{m['event_id']} {m['device_id']} {m['poll_id']} (настройка {idx}): "
-                   f"{len(regs)} регистров -> {len(frames)} кадр(а)")
-        for f in frames:
-            send(dev, a.fport, f)
-        pause()
 
 def run_cabinet(a, devices, gw):
     """Шкаф: каждое устройство из polls.json — СИ-23-485 класса C со своим Modbus-ведомым.
@@ -373,17 +338,17 @@ def run_cabinet(a, devices, gw):
     (кадр Вега, настройка 0, как в прозрачном режиме). Confirmed-downlink подтверждается ACK в ближайшем uplink'е.
     """
     from cabinet import Cabinet
+    from sibur_chirpstack.vega import build_frames
     if not a.polls:
         raise SystemExit("--cabinet требует --polls")
     polls = json.load(open(a.polls))["devices"]
-    fixtures = json.load(open(a.fixtures)) if a.fixtures and os.path.exists(a.fixtures) else []
     devices = [d for d in devices if d.dev_eui.hex() in polls]
     if not devices:
         raise SystemExit("ни одного устройства из devices-file нет в polls.json")
     cabs = {}
     for dev in devices:
         cfg = polls[dev.dev_eui.hex()]
-        cabs[dev.dev_eui] = Cabinet(cfg["device_id"], cfg, fixtures, slave=a.slave)
+        cabs[dev.dev_eui] = Cabinet(cfg["device_id"], cfg, slave=a.slave)
         dev.join()
     by_addr = {d.dev_addr: d for d in devices}
     pending_ack = {d.dev_eui: False for d in devices}
@@ -435,12 +400,6 @@ def run_cabinet(a, devices, gw):
     except KeyboardInterrupt:
         pass
     log("SIM", "шкаф остановлен")
-
-
-def build_frames(setting, data, max_chunk):
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "adapter"))
-    from vega import build_frames as bf
-    return bf(setting, data, max_chunk)
 
 
 if __name__ == "__main__":

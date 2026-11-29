@@ -1,11 +1,7 @@
-# Эмуляция базовой станции: на ней крутится ChirpStack Gateway Bridge.
-# Это ОТДЕЛЬНЫЙ compose-проект и отдельная docker-сеть: к серверу он ходит
-# только через опубликованный порт 8883 (MQTT/TLS), как настоящая БС по сети.
+# Мост как на настоящей удалённой БС: отдельная сеть, MQTT/TLS на :8883 хоста.
+# Для прототипа на одной машине мост уже есть в корневом docker-compose.yml.
 #
 #   cd edge && GW_ID=0102030405060708 docker compose up -d
-#
-# Эмулятор устройств (../research/sim.py) играет роль радиомодуля + Packet Forwarder
-# и шлёт Semtech UDP на localhost:1700 — это "localhost" самой БС.
 name: lorawan-bs-${GW_ID:-0102030405060708}
 
 services:

@@ -1,0 +1,32 @@
+# Gateway Bridge в том же compose, что и ChirpStack (прототип / одна машина).
+# Packet Forwarder шлёт Semtech UDP на localhost:1700 этого хоста.
+# На настоящей удалённой БС бери шаблон edge/chirpstack-gateway-bridge.toml
+# (там брокер — IP сервера, не имя mosquitto).
+
+[general]
+log_level=4
+
+[backend]
+type="semtech_udp"
+
+  [backend.semtech_udp]
+  udp_bind="0.0.0.0:1700"
+
+[integration]
+marshaler="json"
+
+  [integration.mqtt]
+  event_topic_template="gateway/{{ .GatewayID }}/event/{{ .EventType }}"
+  state_topic_template="gateway/{{ .GatewayID }}/state/{{ .StateType }}"
+  command_topic_template="gateway/{{ .GatewayID }}/command/#"
+
+    [integration.mqtt.auth]
+    type="generic"
+
+      [integration.mqtt.auth.generic]
+      servers=["ssl://mosquitto:8883"]
+      username=""
+      password=""
+      ca_cert="/certs/ca.crt"
+      tls_cert="/certs/bridge.crt"
+      tls_key="/certs/bridge.key"

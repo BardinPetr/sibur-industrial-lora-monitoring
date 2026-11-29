@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Адаптер: события ChirpStack -> регистры СИ-23-485 -> MQTT (для сокомандников) и Kafka (для озера Vertica).
+"""Адаптер: ChirpStack application/+/device/+/event/up → SCADA MQTT и Kafka.
 
-    ChirpStack ──MQTT application/+/device/+/event/up──► адаптер
-        1. берёт расшифрованную полезную нагрузку (поле data), разбирает кадр Вега (vega.py);
-        2. собирает фрагменты одного сообщения (кодек ChirpStack этого не умеет: он без состояния);
-        3. по номеру настройки находит poll_id и адреса регистров (polls.json);
-        4. публикует в MQTT JSON в формате сокомандников (messages.json):
-               {"event_id", "device_id", "poll_id", "observed_at", "registers": {"<адрес>": <uint16>}}
-        5. пишет в Kafka плоские строки: одна строка = один регистр + все метаданные пакета.
+    1. data — расшифрованный кадр Вега СИ-23-485
+    2. склейка фрагментов, карта polls.json
+    3. MQTT: {object, registers} в топик шкафа (JSONPath $.object.temperature)
+    4. Kafka: одна строка = один регистр + метаданные пакета (озеро Vertica)
 
 Переменные окружения: MQTT_HOST, MQTT_PORT, POLLS_FILE, OUT_TOPIC (шаблон с {device_id} и {poll_id}),
 KAFKA_BOOTSTRAP (пусто = Kafka выключена), KAFKA_TOPIC, REASSEMBLY_TIMEOUT,
@@ -111,17 +108,25 @@ class Adapter:
         s = dev["settings"][frame["setting"]]
         values = registers_from_data(data, dev.get("data_format", "registers_be"), s["count"])
         first, last = metas[0], metas[-1]
+        registers = {str(s["start_address"] + i): v for i, v in enumerate(values)}
+        scale = float(s.get("scale", 1))
+        fields = s.get("fields") or []
+        obj = {}
+        for i, v in enumerate(values):
+            name = fields[i] if i < len(fields) else str(s["start_address"] + i)
+            obj[name] = v * scale if scale != 1 else v
 
-        # Ровно формат messages.json сокомандников (тот же порядок ключей, компактный JSON:
-        # от него они считают payload_sha256).
+        # SCADA: JSONPath $.object.<поле> (как на предприятии). registers — для озера/БД.
         msg = {
             "event_id": last["deduplication_id"],
             "device_id": dev["device_id"],
             "poll_id": s["poll_id"],
             "observed_at": iso_seconds(first["received_at"]),
-            "registers": {str(s["start_address"] + i): v for i, v in enumerate(values)},
+            "object": obj,
+            "registers": registers,
         }
-        topic = OUT_TOPIC.format(device_id=dev["device_id"], poll_id=s["poll_id"])
+        topic = s.get("mqtt_topic") or dev.get("mqtt_topic") or OUT_TOPIC.format(
+            device_id=dev["device_id"], poll_id=s["poll_id"])
         self.mqttc.publish(topic, json.dumps(msg, separators=(",", ":")), qos=1)
         self.stats["messages"] += 1
         log.info("-> %s %s", topic, msg["registers"])

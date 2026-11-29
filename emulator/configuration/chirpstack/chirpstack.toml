@@ -4,7 +4,7 @@
   # Log level.
   #
   # Options are: trace, debug, info, warn error.
-  level="debug"
+  level="info"
 
 
 # PostgreSQL configuration.
@@ -78,7 +78,7 @@
   # is never exposed. Changing this secret will invalidate all login and API
   # tokens. The following command can be used to generate a random secret:
   #   openssl rand -base64 32
-  secret="you-must-replace-this"
+  secret="sibur-stand-change-me-4f7c1a2e9b0d"
 
 
 [integration]
