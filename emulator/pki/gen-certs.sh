@@ -1,10 +1,12 @@
 #!/bin/sh
 # Учебный PKI: CA, сертификат брокера, клиентские сертификаты БС.
-#   ./gen-certs.sh                       — CA + брокер + шлюз 0102030405060708
-#   ./gen-certs.sh <GATEWAY_ID> [...]    — ещё сертификаты для других БС
+#   gen-certs.sh                       — CA + брокер + мост + шлюз $GATEWAY_ID (по умолчанию 0102030405060708)
+#   gen-certs.sh <GATEWAY_ID> [...]    — ещё сертификаты для других БС
 # CN клиентского сертификата = Gateway ID (его же заводишь в веб ChirpStack).
+# В контейнере pki (alpine) openssl ставится на ходу; на хосте обычно уже установлен.
 set -eu
 cd "$(dirname "$0")"
+command -v openssl >/dev/null || apk add --no-cache openssl >/dev/null
 DAYS=825
 DEFAULT_GW="${GATEWAY_ID:-0102030405060708}"
 

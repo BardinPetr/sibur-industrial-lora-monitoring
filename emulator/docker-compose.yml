@@ -5,7 +5,7 @@ services:
     restart: "no"
     volumes:
       - ./pki:/pki
-    entrypoint: ["/bin/sh", "/pki/docker-entrypoint.sh"]
+    entrypoint: ["/bin/sh", "/pki/gen-certs.sh"]
 
   chirpstack:
     image: chirpstack/chirpstack:4
@@ -38,6 +38,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./configuration/postgresql/initdb:/docker-entrypoint-initdb.d
+      - ../transform_service/service/schema.sql:/telemetry-schema.sql:ro
       - postgresqldata:/var/lib/postgresql/data
     environment:
       - POSTGRES_USER=postgres
@@ -93,7 +94,6 @@ services:
       - MQTT_HOST=mosquitto
       - KAFKA_BOOTSTRAP=kafka:9092
       - KAFKA_TOPIC=lorawan.registers
-      - OUT_TOPIC=device/{device_id}/{poll_id}
       - POLL_FPORTS=1,2
     depends_on:
       - mosquitto
@@ -126,3 +126,7 @@ volumes:
   postgresqldata:
   redisdata:
   kafkadata:
+
+networks:
+  default:
+    name: sibur-stand

@@ -138,19 +138,42 @@ Packet Forwarder на БС: сервер = IP этой машины, порт **
 
 Адаптер: расшифрованный кадр Вега → MQTT (SCADA, `$.object.*`) и Kafka `lorawan.registers` (плоские регистры + метаданные пакета). Топики и имена полей — в `polls.json`.
 
-Timescale один. Init в `configuration/postgresql/initdb/` накатывается только на пустой том.
+Один Timescale. Init в `configuration/postgresql/initdb/` — только на **пустой** том (`docker compose down -v` сбрасывает данные). DDL команды не копируется: монтируется `transform_service/service/schema.sql`.
 
-| Куда | Кто | Что |
+ChirpStack интеграции нужны **две database** на этом сервере (разные миграции Diesel). Схемы команды живут в `chirpstack`.
+
+| database | схема | кто |
 | --- | --- | --- |
-| DB `chirpstack`, schema `public` | ChirpStack | устройства, БС |
-| DB `chirpstack`, schema `sibur` | прикладной код | производства / шкафы / измерения |
-| DB `chirpstack_as` | ChirpStack | пакеты `event_up` |
+| `chirpstack` | `public` | ChirpStack: устройства, БС |
+| `chirpstack` | `telemetry` | transform_service: расшифрованные измерения |
+| `chirpstack_as` | `public` | сырые пакеты `event_up` |
 
 ```bash
-docker compose exec postgres psql -U sibur -d chirpstack
+docker compose exec postgres psql -U telemetry -d chirpstack
+# search_path=telemetry
 ```
 
-С хоста: `localhost:5433`, роли `postgres` / `chirpstack` / `sibur` / `chirpstack_as` (пароль = имя роли, у postgres — `postgres`).
+С хоста: `localhost:5433`. Роли `postgres` / `chirpstack` / `telemetry` / `chirpstack_as` (пароль = имя роли, у postgres — `postgres`).
+
+Transform на этом Postgres (emulator уже `up`) — образ собирается из соседней папки, worker подключается к сети стенда:
+
+```bash
+cd ../transform_service && docker compose -f compose.yaml build worker && cd -
+docker run -d --name sibur-transform-worker --restart unless-stopped --network sibur-stand \
+  -v sibur-transform-decoded:/data -e OUTPUT_DIR=/data \
+  -e MQTT_HOST=mosquitto -e MQTT_CLIENT_ID=sibur-transform-v1 \
+  -e TEMPLATE_BACKEND=postgres \
+  -e DATABASE_URL=postgresql://telemetry:telemetry@postgres:5432/chirpstack \
+  transform_service-worker python -m service consume
+```
+
+Один раз наполнить конфигурацию (`poll_route`/шаблоны под `polls.json`):
+
+```bash
+docker run --rm --network sibur-stand \
+  -e DATABASE_URL=postgresql://telemetry:telemetry@postgres:5432/chirpstack \
+  transform_service-worker python -m service seed-demo
+```
 
 ---
 

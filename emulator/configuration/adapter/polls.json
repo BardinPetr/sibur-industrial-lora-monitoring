@@ -2,7 +2,7 @@
   "_comment": "Карта настроек СИ-23 (порядок = конфигуратор Вега). fields/scale — для SCADA $.object.*; mqtt_topic — топик как на предприятии.",
   "devices": {
     "0011223344556601": {
-      "device_id": "cc01",
+      "device_id": "si23-demo-a",
       "data_format": "registers_be",
       "settings": [
         {
@@ -51,7 +51,7 @@
       ]
     },
     "0011223344556602": {
-      "device_id": "rc01",
+      "device_id": "si23-demo-b",
       "data_format": "registers_be",
       "settings": [
         {

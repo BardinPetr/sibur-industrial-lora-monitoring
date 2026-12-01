@@ -6,7 +6,7 @@
     3. MQTT: {object, registers} в топик шкафа (JSONPath $.object.temperature)
     4. Kafka: одна строка = один регистр + метаданные пакета (озеро Vertica)
 
-Переменные окружения: MQTT_HOST, MQTT_PORT, POLLS_FILE, OUT_TOPIC (шаблон с {device_id} и {poll_id}),
+Переменные окружения: MQTT_HOST, MQTT_PORT, POLLS_FILE,
 KAFKA_BOOTSTRAP (пусто = Kafka выключена), KAFKA_TOPIC, REASSEMBLY_TIMEOUT,
 POLL_FPORTS (через запятую; FPort'ы периодического опроса, пусто = все. Остальные порты — например,
 ответы на Modbus-команды прозрачного канала — адаптер пропускает).
@@ -28,7 +28,6 @@ log = logging.getLogger("adapter")
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 IN_TOPIC = os.getenv("IN_TOPIC", "application/+/device/+/event/up")
-OUT_TOPIC = os.getenv("OUT_TOPIC", "sibur/registers/{device_id}/{poll_id}")
 POLLS_FILE = os.getenv("POLLS_FILE", "/etc/adapter/polls.json")
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "")
 KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "lorawan.registers")
@@ -114,7 +113,7 @@ class Adapter:
         obj = {}
         for i, v in enumerate(values):
             name = fields[i] if i < len(fields) else str(s["start_address"] + i)
-            obj[name] = v * scale if scale != 1 else v
+            obj[name] = round(v * scale, 10) if scale != 1 else v
 
         # SCADA: JSONPath $.object.<поле> (как на предприятии). registers — для озера/БД.
         msg = {
@@ -125,11 +124,15 @@ class Adapter:
             "object": obj,
             "registers": registers,
         }
-        topic = s.get("mqtt_topic") or dev.get("mqtt_topic") or OUT_TOPIC.format(
-            device_id=dev["device_id"], poll_id=s["poll_id"])
-        self.mqttc.publish(topic, json.dumps(msg, separators=(",", ":")), qos=1)
+        body = json.dumps(msg, separators=(",", ":"))
+        # transform_service: топик обязан совпасть с device_id/poll_id в JSON
+        transform_topic = f"sibur/modbus/{dev['device_id']}/{s['poll_id']}"
+        self.mqttc.publish(transform_topic, body, qos=1)
+        scada = s.get("mqtt_topic") or dev.get("mqtt_topic")
+        if scada and scada != transform_topic:
+            self.mqttc.publish(scada, body, qos=1)
         self.stats["messages"] += 1
-        log.info("-> %s %s", topic, msg["registers"])
+        log.info("-> %s %s", transform_topic, msg["registers"])
 
         if self.producer is not None:
             base = {
