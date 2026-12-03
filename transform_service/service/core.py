@@ -10,11 +10,15 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .fixtures import poll_for_setting
 from .templates import TemplateUnavailable, PostgresTemplates
 
 MAX_PAYLOAD = 65536
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]{1,80}")
 TOPIC_PREFIX = "sibur/modbus"
+CHIRPSTACK_UP_TOPIC = re.compile(
+    r"application/[^/]+/device/([0-9a-fA-F]{16})/event/up"
+)
 
 
 class Rejected(ValueError):
@@ -41,6 +45,8 @@ def decode(topic, payload):
         raise Rejected("Expected a UTF-8 JSON message") from error
     if not isinstance(value, dict):
         raise Rejected("Expected a JSON object")
+    if "deduplicationId" in value:
+        return decode_chirpstack(topic, value)
     for name in ("event_id", "device_id", "poll_id"):
         part = value.get(name)
         if not isinstance(part, str) or IDENTIFIER.fullmatch(part) is None:
@@ -48,13 +54,7 @@ def decode(topic, payload):
     if topic != f"{TOPIC_PREFIX}/{value['device_id']}/{value['poll_id']}":
         raise Rejected("MQTT topic does not match device_id and poll_id")
     timestamp = value.get("observed_at")
-    if not isinstance(timestamp, str) or len(timestamp) > 40 or "T" not in timestamp:
-        raise Rejected("observed_at must be ISO 8601 with a timezone")
-    try:
-        if datetime.fromisoformat(timestamp).utcoffset() is None:
-            raise ValueError
-    except ValueError as error:
-        raise Rejected("observed_at must be ISO 8601 with a timezone") from error
+    validate_timestamp(timestamp, "observed_at")
     registers = value.get("registers")
     if not isinstance(registers, dict) or not 1 <= len(registers) <= 125:
         raise Rejected("registers must contain 1 to 125 words")
@@ -63,6 +63,69 @@ def decode(topic, payload):
                 or int(address) > 65535 or type(word) is not int or not 0 <= word <= 65535):
             raise Rejected(f"Invalid register address or 16-bit word: {address[:24]}")
     return value
+
+
+def validate_timestamp(timestamp, name):
+    if not isinstance(timestamp, str) or len(timestamp) > 40 or "T" not in timestamp:
+        raise Rejected(f"{name} must be ISO 8601 with a timezone")
+    try:
+        if datetime.fromisoformat(timestamp).utcoffset() is None:
+            raise ValueError
+    except ValueError as error:
+        raise Rejected(f"{name} must be ISO 8601 with a timezone") from error
+
+
+def decode_chirpstack(topic, value):
+    match = CHIRPSTACK_UP_TOPIC.fullmatch(topic)
+    if match is None:
+        raise Rejected("Expected a ChirpStack uplink topic")
+    deduplication_id = value.get("deduplicationId")
+    if not isinstance(deduplication_id, str) or IDENTIFIER.fullmatch(deduplication_id) is None:
+        raise Rejected("Invalid deduplicationId")
+    device_info = value.get("deviceInfo")
+    if not isinstance(device_info, dict):
+        raise Rejected("deviceInfo must be an object")
+    device_name = device_info.get("deviceName")
+    dev_eui = device_info.get("devEui")
+    if not isinstance(device_name, str) or IDENTIFIER.fullmatch(device_name) is None:
+        raise Rejected("Invalid deviceInfo.deviceName")
+    if not isinstance(dev_eui, str) or dev_eui.lower() != match.group(1).lower():
+        raise Rejected("ChirpStack topic does not match deviceInfo.devEui")
+
+    timestamp = value.get("time")
+    validate_timestamp(timestamp, "time")
+    obj = value.get("object")
+    if not isinstance(obj, dict):
+        raise Rejected("object must be a decoded object")
+    if type(obj.get("reason")) is not int or obj["reason"] != 13:
+        raise Rejected("Expected a complete data frame with reason 13")
+    setting = obj.get("setting")
+    if type(setting) is not int or setting < 0:
+        raise Rejected("Invalid object.setting")
+    poll_id = poll_for_setting(device_name, setting)
+    if poll_id is None:
+        raise Rejected("Unknown deviceName and setting")
+
+    words = obj.get("words")
+    if (not isinstance(words, list) or not 1 <= len(words) <= 125
+            or any(type(word) is not int or not 0 <= word <= 65535 for word in words)):
+        raise Rejected("object.words must contain 1 to 125 16-bit words")
+    packet_count = obj.get("packetCount", 1)
+    packet_index = obj.get("packetIndex", 0)
+    if (type(packet_count) is not int or type(packet_index) is not int
+            or packet_count != 1 or packet_index != 0):
+        raise Rejected("Fragmented uplinks must be reassembled before transformation")
+    total_size = obj.get("totalSize")
+    if total_size is not None and (
+            type(total_size) is not int or total_size != len(words) * 2):
+        raise Rejected("object.words length does not match object.totalSize")
+    return {
+        "event_id": deduplication_id,
+        "device_id": device_name,
+        "poll_id": poll_id,
+        "observed_at": timestamp,
+        "words": words,
+    }
 
 
 def run_starlark(route, registers, timeout):
@@ -173,7 +236,8 @@ class Transformer:
                 return "duplicate", path
 
             route = self.templates.resolve(device, poll, event["observed_at"])
-            raw = event["registers"]
+            raw = (event["registers"] if "registers" in event else
+                   {str(route.start + index): word for index, word in enumerate(event["words"])})
             expected = {str(route.start + offset) for offset in range(route.count)}
             if raw.keys() != expected:
                 raise Rejected(f"Register block mismatch: missing={sorted(expected - raw.keys())}, "

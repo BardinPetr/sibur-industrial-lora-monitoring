@@ -114,6 +114,20 @@ ROUTES = [
     ("si23-demo-a", "room-flags", "ROOM", "room_flags"),
 ]
 
+# Zero-based ChirpStack codec setting index -> configured poll for each device.
+DEVICE_SETTINGS = {
+    "si23-demo-a": ("cc01-env", "cc01-flags", "cc14-env", "cc14-flags",
+                    "room-env", "room-flags"),
+    "si23-demo-b": ("rc01-full", "rc03-full", "pc01-full", "pc02-full"),
+}
+
+
+def poll_for_setting(device_name, setting):
+    settings = DEVICE_SETTINGS.get(device_name)
+    if settings is None or setting >= len(settings):
+        return None
+    return settings[setting]
+
 
 def make_poll(asset_code, block_code):
     layout_code, base, order = BINDINGS[asset_code]

@@ -50,6 +50,47 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(records["demo-17"]["data"]["pressure_mmhg"], 760.1)
         self.assertTrue(all(records["demo-24"]["data"].values()))
 
+    def test_chirpstack_uplink_uses_device_setting_and_words(self):
+        source = MESSAGES[14]
+        words = [source["registers"][str(800 + index)] for index in range(15)]
+        event = {
+            "deduplicationId": "71a8bcec-cfe2-4abb-a2db-7e7ad59cf3bb",
+            "time": "2026-12-03T11:51:53.965045405+00:00",
+            "deviceInfo": {"deviceName": "si23-demo-b", "devEui": "0011223344556602"},
+            "object": {
+                "reason": 13, "setting": 3, "totalSize": 30, "chunkSize": 30,
+                "packetIndex": 0, "packetCount": 1, "words": words,
+            },
+        }
+        topic = "application/1fb42970-0000-0000-0000-000000000000/device/0011223344556602/event/up"
+        status, path = self.worker.handle(topic, json.dumps(event).encode())
+        self.assertEqual(status, "decoded")
+        result = read(path)
+        self.assertEqual(result["poll_id"], "pc02-full")
+        self.assertEqual(result["profile"], "pc_full")
+        self.assertEqual(result["data"]["temperature_c"], -1.25)
+        self.assertEqual(result["data"]["power_a_w"], 655.38)
+        self.assertEqual(result["data"]["energy_c_kwh"], 1600.03)
+        self.assertEqual(result["observed_at"], event["time"])
+
+    def test_chirpstack_uplink_rejects_mismatched_topic_and_fragments(self):
+        event = {
+            "deduplicationId": "uplink-1",
+            "time": "2026-12-03T11:51:53.965045405+00:00",
+            "deviceInfo": {"deviceName": "si23-demo-b", "devEui": "0011223344556602"},
+            "object": {
+                "reason": 13, "setting": 3, "totalSize": 30,
+                "packetIndex": 0, "packetCount": 2, "words": [0] * 15,
+            },
+        }
+        topic = "application/app/device/0011223344556602/event/up"
+        status, path = self.worker.handle(topic.replace("6602", "6601"), json.dumps(event).encode())
+        self.assertEqual(status, "rejected")
+        self.assertIn("does not match", read(path)["reason"])
+        status, path = self.worker.handle(topic, json.dumps(event).encode())
+        self.assertEqual(status, "rejected")
+        self.assertIn("reassembled", read(path)["reason"])
+
     def test_shared_layout_emits_typed_measurements(self):
         _, first = self.handle(MESSAGES[0])
         _, second = self.handle(MESSAGES[3])

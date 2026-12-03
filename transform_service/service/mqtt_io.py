@@ -54,7 +54,10 @@ def consume(transformer):
         if reason.is_failure:
             stop_with(RuntimeError(f"MQTT connection refused: {reason}"))
             return
-        status, _ = client.subscribe(f"{TOPIC_PREFIX}/+/+", qos=1)
+        status, _ = client.subscribe([
+            (f"{TOPIC_PREFIX}/+/+", 1),
+            ("application/+/device/+/event/up", 1),
+        ])
         if status != mqtt.MQTT_ERR_SUCCESS:
             stop_with(RuntimeError(f"MQTT subscribe failed: {status}"))
 
@@ -63,7 +66,7 @@ def consume(transformer):
             stop_with(RuntimeError(f"Broker did not grant QoS 1: {reasons}"))
             return
         ready.write_text("ready\n", encoding="utf-8")
-        log.info("Subscribed to %s/+/+ with QoS 1", TOPIC_PREFIX)
+        log.info("Subscribed to %s/+/+ and ChirpStack uplinks with QoS 1", TOPIC_PREFIX)
 
     def on_disconnect(client, userdata, flags, reason, properties):
         ready.unlink(missing_ok=True)
