@@ -41,7 +41,7 @@ STARTS = {"cc01-env": 256, "cc01-flags": 258, "cc14-env": 464, "cc14-flags": 466
           "pc01-full": 768, "pc02-full": 800}
 
 # Детерминированные значения регистров для образцов (не «живые» данные шкафа).
-# cc*-env: int16 температура x100 и влажность x100 (scale 0.01 в polls.json).
+# cc*-env: int16 температура x100 и влажность x100 (масштаб 0.01 — в шаблонах telemetry).
 SEED = {
     "cc01-env": [2350, 4567],
     "cc01-flags": [1],
@@ -76,7 +76,7 @@ def build_cycle(polls_path):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--polls", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                   "..", "configuration", "adapter", "polls.json"))
+                                                   "..", "configuration", "polls.json"))
     p.add_argument("--json", action="store_true", help="вывести строки как JSON")
     a = p.parse_args()
 

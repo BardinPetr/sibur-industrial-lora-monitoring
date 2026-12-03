@@ -1,5 +1,5 @@
 {
-  "_comment": "Карта настроек СИ-23 (порядок = конфигуратор Вега). fields/scale — для SCADA $.object.*; mqtt_topic — топик как на предприятии.",
+  "_comment": "Карта настроек СИ-23: порядок настроек = конфигуратор Вега (номер в кадре = индекс здесь). Семантика регистров (имена, масштаб, единицы) — в шаблонах telemetry (БД transform).",
   "devices": {
     "0011223344556601": {
       "device_id": "si23-demo-a",
@@ -7,46 +7,33 @@
       "settings": [
         {
           "poll_id": "cc01-env",
-          "mqtt_topic": "pir4400/cr110/device/cc01/rx",
           "start_address": 256,
-          "count": 2,
-          "fields": ["temperature", "humidity"],
-          "scale": 0.01
+          "count": 2
         },
         {
           "poll_id": "cc01-flags",
-          "mqtt_topic": "pir4400/cr110/device/cc01/rx",
           "start_address": 258,
-          "count": 1,
-          "fields": ["flags"]
+          "count": 1
         },
         {
           "poll_id": "cc14-env",
-          "mqtt_topic": "pir4400/cr110/device/cc14/rx",
           "start_address": 464,
-          "count": 2,
-          "fields": ["temperature", "humidity"],
-          "scale": 0.01
+          "count": 2
         },
         {
           "poll_id": "cc14-flags",
-          "mqtt_topic": "pir4400/cr110/device/cc14/rx",
           "start_address": 466,
-          "count": 1,
-          "fields": ["flags"]
+          "count": 1
         },
         {
           "poll_id": "room-env",
-          "mqtt_topic": "pir4400/cr110/device/room/rx",
           "start_address": 0,
           "count": 9
         },
         {
           "poll_id": "room-flags",
-          "mqtt_topic": "pir4400/cr110/device/room/rx",
           "start_address": 9,
-          "count": 1,
-          "fields": ["flags"]
+          "count": 1
         }
       ]
     },
@@ -56,25 +43,21 @@
       "settings": [
         {
           "poll_id": "rc01-full",
-          "mqtt_topic": "pir4400/cr110/device/rc01/rx",
           "start_address": 512,
           "count": 4
         },
         {
           "poll_id": "rc03-full",
-          "mqtt_topic": "pir4400/cr110/device/rc03/rx",
           "start_address": 544,
           "count": 4
         },
         {
           "poll_id": "pc01-full",
-          "mqtt_topic": "pir4400/cr110/device/pc01/rx",
           "start_address": 768,
           "count": 15
         },
         {
           "poll_id": "pc02-full",
-          "mqtt_topic": "pir4400/cr110/device/pc02/rx",
           "start_address": 800,
           "count": 15
         }

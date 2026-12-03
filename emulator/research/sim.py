@@ -2,7 +2,7 @@
 """Эмулятор: Packet Forwarder + СИ-23 + (в --cabinet) шкаф. На заводе не нужен.
 
     python3 sim.py --devices-file devices.json \
-        --polls ../configuration/adapter/polls.json --cabinet --interval 30
+        --polls ../configuration/polls.json --cabinet --interval 30
 """
 import argparse
 import base64

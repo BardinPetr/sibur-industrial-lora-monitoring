@@ -123,7 +123,7 @@ def run(a, cs, settings):
     if a.cmd == "provision":
         import json
         from .provision import provision
-        polls = json.load(open(ROOT / "configuration" / "adapter" / "polls.json"))["devices"]
+        polls = json.load(open(ROOT / "configuration" / "polls.json"))["devices"]
         names = {eui: d["device_id"] for eui, d in polls.items()}
         r = provision(cs, a.n, a.gw, class_c=not a.class_a, names=names, extra_gateways=a.also_gw)
         for k, v in r.items():

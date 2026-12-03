@@ -17,14 +17,15 @@ EOSQL
 # SET LOCAL в schema.sql работает только в транзакции
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname="$POSTGRES_DB" -1 -f "$SCHEMA"
 
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname="$POSTGRES_DB" <<-EOSQL
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname="$POSTGRES_DB" <<-'EOSQL'
     alter schema telemetry owner to telemetry;
     grant usage on schema telemetry to telemetry;
     grant create on database chirpstack to telemetry;
     grant all on all tables in schema telemetry to telemetry;
     grant all on all sequences in schema telemetry to telemetry;
     grant all on all functions in schema telemetry to telemetry;
-    -- формы "on all types in schema" в PostgreSQL нет, выдаём usage на каждый enum
+    -- формы "on all types in schema" в PostgreSQL нет, выдаём usage на каждый enum.
+    -- heredoc закавычен: внутри $$ dollar-quoting, иначе shell подставит PID.
     do $$ declare r record; begin
       for r in select typname from pg_type ty join pg_namespace ns on ns.oid = ty.typnamespace
                where ns.nspname = 'telemetry' and ty.typtype = 'e' loop

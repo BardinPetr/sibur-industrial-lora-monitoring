@@ -1,6 +1,6 @@
 # Стенд ChirpStack (СИБУР)
 
-Шкаф с датчиками держит таблицу **Modbus RTU**. Конвертер **СИ-23-485** её опрашивает и шлёт LoRaWAN. **Вега БС-2.2** (Packet Forwarder) отдаёт UDP `:1700` на этот сервер. ChirpStack принимает, расшифровывает **OTAA** (ABP с фиксированными ключами на предприятии ИБ запретил), адаптер кладёт показания в MQTT для SCADA и в Kafka для озера.
+Шкаф с датчиками держит таблицу **Modbus RTU**. Конвертер **СИ-23-485** её опрашивает и шлёт LoRaWAN. **Вега БС-2.2** (Packet Forwarder) отдаёт UDP `:1700` на этот сервер. ChirpStack принимает, расшифровывает **OTAA** (ABP с фиксированными ключами на предприятии ИБ запретил), сам пишет сырьё в `chirpstack_as.event_up` и публикует события в MQTT. Дальше — зона команды: сервис Никиты подписан на этот топик, разбирает кадры СИ-23 и по шаблонам пишет измерения в Timescale.
 
 ```
 датчики ──Modbus RTU──► шкаф (edge) ──RS-485──► СИ-23-485
@@ -10,8 +10,13 @@
                          Gateway Bridge (этот compose)
                                               │ MQTT/TLS
                                          ChirpStack  :8080
-                                              ├─ MQTT  pir4400/…/device/cc01/rx   (SCADA)
-                                              └─ Kafka lorawan.registers          (Vertica)
+                                              ├─ DB  chirpstack_as.event_up   (сырьё, пишет сам ChirpStack)
+                                              └─ MQTT application/…/event/up  (после JS-кодека)
+                                                    │
+                                              код команды (Никита): подписка на топик,
+                                              разбор СИ-23 ──► преобразование по шаблонам
+                                                    │ запись
+                                              telemetry.measurement (Данил, Timescale)
 ```
 
 Эмулятор (`research/sim.py`) подменяет шкаф+СИ-23+радио и бьёт в тот же UDP `:1700`. Compose тот же, что на тестовом стенде.
@@ -26,10 +31,20 @@
 
 ## Общее: поднять сервер
 
+Инфраструктура (ChirpStack, Timescale, MQTT-брокер, мост) — одна команда, на чистой машине создаёт всё сама:
+
 ```bash
 cd emulator
 docker compose up -d
 ```
+
+Полный демо-стенд с потоком данных (инфраструктура + регистрация устройств + эмулятор шкафа):
+
+```bash
+./run_demo.sh
+```
+
+Единственная ручная подготовка (один раз): API-ключ ChirpStack в `research/api_token.txt` — веб `:8080` (`admin`/`admin`) → API keys → Add. Без ключа `run_demo.sh` честно остановится и подскажет.
 
 Сертификаты MQTT в `pki/` создаются сами при первом старте (шлюз по умолчанию `0102030405060708`).
 
@@ -45,7 +60,6 @@ docker compose up -d
 | `8883` | MQTT/TLS (мост в compose или мост на БС) |
 | `1883` | MQTT без TLS, только localhost |
 | `5433` | Timescale |
-| `9094` | Kafka |
 
 Стоп: `docker compose down`. Сброс базы: `docker compose down -v`.
 
@@ -54,6 +68,8 @@ docker compose up -d
 ## Как в эмуляторе
 
 Железа нет. `sim.py` — шкаф + СИ-23 + Packet Forwarder → UDP `1700`.
+
+**Всё сразу одной командой:** `./run_demo.sh` — поднимет инфраструктуру, зарегистрирует устройства и запустит эмулятор шкафа. Единственная ручная подготовка (один раз): API-ключ ChirpStack в `research/api_token.txt` — веб `:8080` (admin/admin) → API keys → Add. Ниже — то же самое по шагам, если хочется понимать/менять каждый этап.
 
 ### 1. Сервер
 
@@ -72,10 +88,10 @@ docker compose up -d
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # если ещё нет
 .venv/bin/python research/sim.py --devices-file research/devices.json \
-    --polls configuration/adapter/polls.json --cabinet --interval 30
+    --polls configuration/polls.json --cabinet --interval 30
 ```
 
-В логе: `JoinAccept OK`, `шкаф запущен`. Адаптер пишет SCADA-топики `pir4400/cr110/device/cc01/rx` (`$.object.temperature`) и Kafka `lorawan.registers`.
+В логе: `JoinAccept OK`, `шкаф запущен`. ChirpStack раскладывает события в `chirpstack_as.event_up` и `application/…/event/up` — это вход для кода команды.
 
 ### Несколько эмулированных БС
 
@@ -90,7 +106,7 @@ docker compose run --rm pki 0a0b0c0d0e0f1011
 
 ```bash
 .venv/bin/python research/sim.py --devices-file research/devices.json \
-    --polls configuration/adapter/polls.json --cabinet --interval 30 \
+    --polls configuration/polls.json --cabinet --interval 30 \
     --gw-eui 0102030405060708 --port 1700 \
     --also-gw 0a0b0c0d0e0f1011:1701
 ```
@@ -126,17 +142,17 @@ Packet Forwarder на БС: сервер = IP этой машины, порт **
 
 В конфигураторе Вега снимаешь DevEUI и AppKey. В ChirpStack устройство и OTAA-ключ — через API (команда `add` или REST), не через SQL.
 
-В `configuration/adapter/polls.json` добавь этот DevEUI и список опросов **в том же порядке**, что настройки в конфигураторе. Перезапуск адаптера: `docker compose up -d adapter`.
+В `configuration/polls.json` добавь этот DevEUI и список опросов **в том же порядке**, что настройки в конфигураторе. Эту карту используют разбор СИ-23 и конфигурация в `telemetry` — держи синхронно с конфигуратором Вега.
 
-На первом живом кадре: регион RU864, класс C, OTAA. FPort периодики на предприятии встречался **1**; адаптер слушает 1 и 2. Прозрачный Modbus — FPort 4.
+На первом живом кадре: регион RU864, класс C, OTAA. FPort периодики на предприятии встречался **1** (эмулятор шлёт на 2; разбор на стороне команды должен слушать 1 и 2). Прозрачный Modbus — FPort 4.
 
-`gateway/…/event/up` с `phyPayload` — это ещё шифр, **не** вход для БД. БД/SCADA берут MQTT адаптера или `application/…/event/up` (поле `data`).
+`gateway/…/event/up` с `phyPayload` — это ещё шифр, **не** вход для БД. Вход нашей стороны — `application/…/event/up`: там `data` (кадр Вега) и `object` (разбор кодека).
 
 ---
 
-## Адаптер и база
+## Вход для команды и БД
 
-Адаптер: расшифрованный кадр Вега → MQTT (SCADA, `$.object.*`) и Kafka `lorawan.registers` (плоские регистры + метаданные пакета). Топики и имена полей — в `polls.json`.
+Вход для кода команды — топик `application/<app>/device/<devEui>/event/up`: `data` (расшифрованный кадр Вега), `object` (разбор JS-кодека), `deviceInfo`/`rxInfo`/`txInfo` (метаданные радио). Разбор СИ-23, очередь и преобразование по шаблонам — внутри сервиса команды (Никита); запись измерений — `telemetry.measurement` (Данил). Карта опросов стенда — `configuration/polls.json`.
 
 Один Timescale. Init в `configuration/postgresql/initdb/` — только на **пустой** том (`docker compose down -v` сбрасывает данные). DDL команды не копируется: монтируется `transform_service/service/schema.sql`.
 

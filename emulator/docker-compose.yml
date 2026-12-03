@@ -83,49 +83,9 @@ services:
       - ./configuration/gateway-bridge/chirpstack-gateway-bridge.toml:/etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml:ro
       - ./pki:/certs:ro
 
-  adapter:
-    build:
-      context: .
-      dockerfile: adapter/Dockerfile
-    restart: unless-stopped
-    volumes:
-      - ./configuration/adapter/polls.json:/etc/adapter/polls.json:ro
-    environment:
-      - MQTT_HOST=mosquitto
-      - KAFKA_BOOTSTRAP=kafka:9092
-      - KAFKA_TOPIC=lorawan.registers
-      - POLL_FPORTS=1,2
-    depends_on:
-      - mosquitto
-      - kafka
-
-  kafka:
-    image: apache/kafka:3.9.0
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:9094:9094"
-    environment:
-      - KAFKA_NODE_ID=1
-      - KAFKA_PROCESS_ROLES=broker,controller
-      - KAFKA_LISTENERS=INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      - KAFKA_ADVERTISED_LISTENERS=INTERNAL://kafka:9092,EXTERNAL://localhost:9094
-      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
-      - KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL
-      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
-      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka:9093
-      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
-      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
-      - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
-      - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
-      - KAFKA_AUTO_CREATE_TOPICS_ENABLE=true
-      - KAFKA_LOG_DIRS=/var/lib/kafka/data
-    volumes:
-      - kafkadata:/var/lib/kafka/data
-
 volumes:
   postgresqldata:
   redisdata:
-  kafkadata:
 
 networks:
   default:
