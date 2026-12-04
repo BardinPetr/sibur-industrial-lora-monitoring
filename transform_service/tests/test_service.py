@@ -58,8 +58,8 @@ class ServiceTests(unittest.TestCase):
             "time": "2026-12-03T11:51:53.965045405+00:00",
             "deviceInfo": {"deviceName": "si23-demo-b", "devEui": "0011223344556602"},
             "object": {
-                "reason": 13, "setting": 3, "totalSize": 30, "chunkSize": 30,
-                "packetIndex": 0, "packetCount": 1, "words": words,
+                "reason": 13.0, "setting": 3.0, "totalSize": 30.0, "chunkSize": 30.0,
+                "packetIndex": 0.0, "packetCount": 1.0, "words": [float(word) for word in words],
             },
         }
         topic = "application/1fb42970-0000-0000-0000-000000000000/device/0011223344556602/event/up"
@@ -72,6 +72,11 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result["data"]["power_a_w"], 655.38)
         self.assertEqual(result["data"]["energy_c_kwh"], 1600.03)
         self.assertEqual(result["observed_at"], event["time"])
+        event["deduplicationId"] = "71a8bcec-cfe2-4abb-a2db-7e7ad59cf3bc"
+        event["object"]["words"][0] += 0.5
+        status, path = self.worker.handle(topic, json.dumps(event).encode())
+        self.assertEqual(status, "rejected")
+        self.assertIn("16-bit words", read(path)["reason"])
 
     def test_chirpstack_uplink_rejects_mismatched_topic_and_fragments(self):
         event = {

@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -23,6 +24,14 @@ CHIRPSTACK_UP_TOPIC = re.compile(
 
 class Rejected(ValueError):
     pass
+
+
+def integer_number(value):
+    if type(value) not in (int, float):
+        return None
+    if type(value) is float and (not math.isfinite(value) or not value.is_integer()):
+        return None
+    return int(value)
 
 
 def unique_object(items):
@@ -97,27 +106,27 @@ def decode_chirpstack(topic, value):
     obj = value.get("object")
     if not isinstance(obj, dict):
         raise Rejected("object must be a decoded object")
-    if type(obj.get("reason")) is not int or obj["reason"] != 13:
+    if integer_number(obj.get("reason")) != 13:
         raise Rejected("Expected a complete data frame with reason 13")
-    setting = obj.get("setting")
-    if type(setting) is not int or setting < 0:
+    setting = integer_number(obj.get("setting"))
+    if setting is None or setting < 0:
         raise Rejected("Invalid object.setting")
     poll_id = poll_for_setting(device_name, setting)
     if poll_id is None:
         raise Rejected("Unknown deviceName and setting")
 
     words = obj.get("words")
-    if (not isinstance(words, list) or not 1 <= len(words) <= 125
-            or any(type(word) is not int or not 0 <= word <= 65535 for word in words)):
+    if not isinstance(words, list) or not 1 <= len(words) <= 125:
         raise Rejected("object.words must contain 1 to 125 16-bit words")
-    packet_count = obj.get("packetCount", 1)
-    packet_index = obj.get("packetIndex", 0)
-    if (type(packet_count) is not int or type(packet_index) is not int
-            or packet_count != 1 or packet_index != 0):
+    words = [integer_number(word) for word in words]
+    if any(word is None or not 0 <= word <= 65535 for word in words):
+        raise Rejected("object.words must contain 1 to 125 16-bit words")
+    packet_count = integer_number(obj.get("packetCount", 1))
+    packet_index = integer_number(obj.get("packetIndex", 0))
+    if packet_count != 1 or packet_index != 0:
         raise Rejected("Fragmented uplinks must be reassembled before transformation")
     total_size = obj.get("totalSize")
-    if total_size is not None and (
-            type(total_size) is not int or total_size != len(words) * 2):
+    if total_size is not None and integer_number(total_size) != len(words) * 2:
         raise Rejected("object.words length does not match object.totalSize")
     return {
         "event_id": deduplication_id,
