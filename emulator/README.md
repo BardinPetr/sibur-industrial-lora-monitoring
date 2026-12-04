@@ -31,20 +31,15 @@
 
 ## Общее: поднять сервер
 
-Инфраструктура (ChirpStack, Timescale, MQTT-брокер, мост) — одна команда, на чистой машине создаёт всё сама:
+Система — три независимые части, у каждой свой запуск:
 
-```bash
-cd emulator
-docker compose up -d
-```
+| Часть | Запуск |
+| --- | --- |
+| 1. ChirpStack + Timescale + MQTT-брокер (инфраструктура) | `cd emulator && docker compose up -d` |
+| 2. Transform: разбор СИ-23, запись измерений (Никита) | `docker run -d --name sibur-transform-worker-v3 --restart unless-stopped --network sibur-stand -v sibur-transform-decoded:/data -e OUTPUT_DIR=/data -e MQTT_HOST=mosquitto -e MQTT_CLIENT_ID=sibur-transform-v3 -e TEMPLATE_BACKEND=postgres -e DATABASE_URL=postgresql://telemetry:telemetry@postgres:5432/chirpstack transform_service-worker python -m service consume` |
+| 3. Эмулятор шкафа (сим) | `./emulator.sh start` · стоп: `./emulator.sh stop` · состояние: `./emulator.sh status` |
 
-Полный демо-стенд с потоком данных (инфраструктура + регистрация устройств + эмулятор шкафа):
-
-```bash
-./run_demo.sh
-```
-
-Единственная ручная подготовка (один раз): API-ключ ChirpStack в `research/api_token.txt` — веб `:8080` (`admin`/`admin`) → API keys → Add. Без ключа `run_demo.sh` честно остановится и подскажет.
+На чистой машине шаг 1 сам создаёт: сертификаты (шлюз по умолчанию `0102030405060708`), базу/роль `chirpstack_as`, схему `telemetry` с ролью. Одноразово после него: API-ключ ChirpStack в `research/api_token.txt` (веб `:8080`), `./emulator.sh provision` — регистрация устройств, и seed конфига — команда из раздела «Вход для команды и БД».
 
 Сертификаты MQTT в `pki/` создаются сами при первом старте (шлюз по умолчанию `0102030405060708`).
 
@@ -69,7 +64,7 @@ docker compose up -d
 
 Железа нет. `sim.py` — шкаф + СИ-23 + Packet Forwarder → UDP `1700`.
 
-**Всё сразу одной командой:** `./run_demo.sh` — поднимет инфраструктуру, зарегистрирует устройства и запустит эмулятор шкафа. Единственная ручная подготовка (один раз): API-ключ ChirpStack в `research/api_token.txt` — веб `:8080` (admin/admin) → API keys → Add. Ниже — то же самое по шагам, если хочется понимать/менять каждый этап.
+**Эмулятор:** `./emulator.sh start` (остановить: `./emulator.sh stop`, состояние и последние измерения: `./emulator.sh status`). ChirpStack и transform — отдельные части, их запуск в таблице из раздела «Общее: поднять сервер».
 
 ### 1. Сервер
 
@@ -175,13 +170,15 @@ Transform на этом Postgres (emulator уже `up`) — образ соби�
 
 ```bash
 cd ../transform_service && docker compose -f compose.yaml build worker && cd -
-docker run -d --name sibur-transform-worker --restart unless-stopped --network sibur-stand \
+docker run -d --name sibur-transform-worker-v3 --restart unless-stopped --network sibur-stand \
   -v sibur-transform-decoded:/data -e OUTPUT_DIR=/data \
-  -e MQTT_HOST=mosquitto -e MQTT_CLIENT_ID=sibur-transform-v1 \
+  -e MQTT_HOST=mosquitto -e MQTT_CLIENT_ID=sibur-transform-v3 \
   -e TEMPLATE_BACKEND=postgres \
   -e DATABASE_URL=postgresql://telemetry:telemetry@postgres:5432/chirpstack \
   transform_service-worker python -m service consume
 ```
+
+События ChirpStack публикуются с QoS 1 (`qos=1` в `chirpstack.toml`) — transform подтверждает их только после записи в БД, при падении брокер доставит заново (дедуп по `deduplicationId`).
 
 Один раз наполнить конфигурацию (`poll_route`/шаблоны под `polls.json`):
 

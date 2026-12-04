@@ -88,6 +88,9 @@
   [integration.mqtt]
     server="tcp://$MQTT_BROKER_HOST:1883/"
     json=true
+    # QoS 1: события доходят до потребителя (transform) гарантированно,
+    # его валидатор принимает только QoS 1 (дефолт ChirpStack — 0).
+    qos=1
 
   [integration.postgresql]
     dsn="postgres://chirpstack_as:chirpstack_as@$POSTGRESQL_HOST/chirpstack_as?sslmode=disable"
