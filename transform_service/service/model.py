@@ -16,6 +16,7 @@ class Parameter:
     library_version: int
     source: str
     instance_id: int | None = None
+    slot_number: int | None = None
 
 
 @dataclass(frozen=True)
