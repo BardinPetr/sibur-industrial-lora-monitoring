@@ -1,6 +1,8 @@
 services:
   mqtt:
     image: eclipse-mosquitto:2.0
+    ports:
+      - "${SCADA_DEMO_MQTT_PORT:-1883}:1883"
     volumes:
       - ./deploy/mosquitto-demo.conf:/mosquitto/config/mosquitto.conf:ro
       - broker_data:/mosquitto/data
@@ -21,6 +23,38 @@ services:
       timeout: 3s
       retries: 20
 
+  scada-publisher:
+    build: .
+    profiles: [postgres]
+    command: ["python", "-m", "service", "publish-scada"]
+    depends_on:
+      mqtt:
+        condition: service_started
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://demo:local_demo_only@db:5432/templates}
+      SCADA_MQTT_HOST: ${SCADA_MQTT_HOST:-mqtt}
+      SCADA_MQTT_PORT: ${SCADA_MQTT_PORT:-1883}
+      SCADA_MQTT_USERNAME: ${SCADA_MQTT_USERNAME:-}
+      SCADA_MQTT_PASSWORD: ${SCADA_MQTT_PASSWORD:-}
+      SCADA_MQTT_TLS: ${SCADA_MQTT_TLS:-0}
+      SCADA_MQTT_CA_FILE: ${SCADA_MQTT_CA_FILE:-}
+      SCADA_MQTT_CLIENT_ID: ${SCADA_MQTT_CLIENT_ID:-sibur-scada-publisher}
+      SCADA_MQTT_QOS: ${SCADA_MQTT_QOS:-1}
+      SCADA_MQTT_RETAIN: ${SCADA_MQTT_RETAIN:-0}
+      SCADA_TOPIC_TEMPLATE: ${SCADA_TOPIC_TEMPLATE:-pir4400/cr110/device/{cabinet}/rx}
+      SCADA_PUBLISH_INTERVAL: ${SCADA_PUBLISH_INTERVAL:-5}
+    restart: unless-stopped
+    stop_grace_period: 20s
+    init: true
+    mem_limit: 256m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+
   worker:
     build: .
     depends_on: [mqtt]
@@ -28,7 +62,7 @@ services:
       MQTT_HOST: mqtt
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-sibur-transform-v1}
       TEMPLATE_BACKEND: ${TEMPLATE_BACKEND:-fixture}
-      DATABASE_URL: postgresql://demo:local_demo_only@db:5432/templates
+      DATABASE_URL: ${DATABASE_URL:-postgresql://demo:local_demo_only@db:5432/templates}
       OUTPUT_DIR: /data
     volumes:
       - decoded_data:/data
