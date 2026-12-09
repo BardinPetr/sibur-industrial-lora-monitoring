@@ -233,15 +233,7 @@ class Transformer:
             digest = hashlib.sha256(payload).hexdigest()
             path = self.sink.root / "decoded" / f"{key}.json"
             database = self.templates if isinstance(self.templates, PostgresTemplates) else None
-            if database:
-                saved = database.saved(key)
-                if saved is not None:
-                    if saved["payload_sha256"] != digest:
-                        raise Rejected("event_id was already used with a different payload")
-                    self.sink.store(path, saved)
-                    self.sink.check_replay(path, digest)
-                    return "duplicate", path
-            if self.sink.check_replay(path, digest) and database is None:
+            if self.sink.check_replay(path, digest):
                 return "duplicate", path
 
             route = self.templates.resolve(device, poll, event["observed_at"])
@@ -269,9 +261,7 @@ class Transformer:
                 "payload_sha256": digest, "data": readings, "measurements": measurements,
             }
             if database:
-                result = database.record(key, result, route, received_at)
-                if result["payload_sha256"] != digest:
-                    raise Rejected("event_id was already used with a different payload")
+                result = database.record(result, route, received_at)
             self.sink.store(path, result)
             # Also handles a simultaneous write of the same event from another worker.
             self.sink.check_replay(path, digest)

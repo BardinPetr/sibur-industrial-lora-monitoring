@@ -9,6 +9,7 @@ from unittest.mock import patch
 from service.core import JsonSink, TOPIC_PREFIX, Transformer, run_starlark, Rejected
 from service.fixtures import LAYOUTS, MESSAGES, ROUTES
 from service.templates import FixtureTemplates
+from service.db_models import Base
 
 
 def envelope(event):
@@ -29,6 +30,28 @@ class ServiceTests(unittest.TestCase):
 
     def handle(self, event, **kwargs):
         return self.worker.handle(*envelope(event), **kwargs)
+
+    def test_orm_matches_database_diagram(self):
+        expected = {
+            "location": {"id", "parent_id", "code", "name", "type", "description"},
+            "unit": {"id", "code", "name"},
+            "parameter": {
+                "id", "parent_id", "version", "code", "name", "data_type", "unit_id",
+                "multiplier", "raw_data_type", "transform_config", "created_at",
+            },
+            "template": {"id", "parent_id", "version", "code", "name", "created_at"},
+            "slot": {"id", "template_id", "parameter_id", "slot_number", "modbus_offset"},
+            "instance": {
+                "id", "location_id", "template_id", "modbus_base_address", "valid_from",
+                "valid_to",
+            },
+            "measurement": {
+                "id", "instance_id", "slot_number", "value", "received_at", "measured_at",
+            },
+        }
+        tables = {table.name: {column.name for column in table.columns}
+                  for table in Base.metadata.tables.values()}
+        self.assertEqual(tables, expected)
 
     def test_all_fixtures_and_profiles(self):
         records = {}

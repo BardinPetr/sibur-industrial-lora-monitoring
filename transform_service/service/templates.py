@@ -1,10 +1,37 @@
-"""Resolve a register poll and record its measurements using the team's ER model."""
+"""Resolve register polls and persist measurements with SQLAlchemy ORM."""
 from pathlib import Path
 
-import psycopg
-from psycopg.types.json import Jsonb
+from sqlalchemy import DateTime, String, cast, create_engine, func, inspect, literal, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
+
+from .db_models import (
+    Base,
+    DataKind,
+    Instance,
+    Location,
+    LocationKind,
+    Measurement,
+    Parameter,
+    RawKind,
+    Slot,
+    Template,
+    Unit,
+)
 from .fixtures import ASSETS, BINDINGS, LAYOUTS, ROUTES, SEMANTICS, TEMPLATES, UNITS, make_poll
-from .model import Parameter, Poll
+from .model import Parameter as ResolvedParameter
+from .model import Poll
+
+
+EXPECTED_TABLES = {
+    "instance",
+    "location",
+    "measurement",
+    "parameter",
+    "slot",
+    "template",
+    "unit",
+}
 
 
 class TemplateUnavailable(ValueError):
@@ -13,7 +40,8 @@ class TemplateUnavailable(ValueError):
 
 class FixtureTemplates:
     def __init__(self):
-        self.routes = {(device, poll): make_poll(asset, block) for device, poll, asset, block in ROUTES}
+        self.routes = {(device, poll): make_poll(asset, block)
+                       for device, poll, asset, block in ROUTES}
 
     def resolve(self, device_id, poll_id, observed_at=None):
         result = self.routes.get((device_id, poll_id))
@@ -27,101 +55,237 @@ class PostgresTemplates:
         if not dsn:
             raise ValueError("DATABASE_URL is required for postgres mode")
         self.dsn = dsn
-
-    def connect(self):
-        return psycopg.connect(self.dsn, connect_timeout=3,
-                               options="-c search_path=telemetry,pg_catalog -c statement_timeout=10000")
+        self.engine = create_engine(
+            make_url(dsn).set(drivername="postgresql+psycopg"),
+            connect_args={
+                "connect_timeout": 3,
+                "options": "-c search_path=telemetry,pg_catalog -c statement_timeout=10000",
+            },
+            pool_pre_ping=True,
+        )
+        self.sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     def resolve(self, device_id, poll_id, observed_at):
-        with self.connect() as conn:
-            rows = conn.execute("""
-                SELECT l.code,t.code,v.version,b.code,i.base_register+b.start_offset,b.word_count,
-                       i.word_order,tp.output_key,p.code,pt.code,pv.version,tp.modbus_offset-b.start_offset,
-                       CASE WHEN pv.raw_data_type='uint32' THEN 2 ELSE 1 END,p.data_type::text,u.code,
-                       pv.multiplier::text,(pv.transform_config->>'library_version')::int,
-                       pv.transform_config->>'source',ip.id
-                FROM poll_route r JOIN location l ON l.id=r.location_id
-                JOIN template_instance i ON i.location_id=l.id
-                JOIN template_version v ON v.id=i.template_version_id
-                JOIN template t ON t.id=v.template_id
-                JOIN poll_block b ON b.template_version_id=v.id AND b.code=r.block_code
-                JOIN template_parameter tp ON tp.template_version_id=v.id AND tp.block_code=b.code
-                JOIN instance_parameter ip ON ip.template_instance_id=i.id AND ip.template_parameter_id=tp.id
-                JOIN parameter_template_version pv ON pv.id=tp.parameter_template_version_id
-                JOIN parameter_template pt ON pt.id=pv.parameter_template_id
-                JOIN parameter p ON p.id=pv.parameter_id LEFT JOIN unit u ON u.id=p.unit_id
-                WHERE r.device_id=%s AND r.poll_id=%s AND tstzrange(i.valid_from,i.valid_to,'[)') @> %s::timestamptz
-                ORDER BY tp.output_key COLLATE "C"
-            """, (device_id, poll_id, observed_at)).fetchall()
+        route = next(
+            (item for item in ROUTES if item[0] == device_id and item[1] == poll_id),
+            None,
+        )
+        if route is None:
+            raise TemplateUnavailable("Unknown device and poll")
+        _, _, asset_code, block_code = route
+        layout_code, _, word_order = BINDINGS[asset_code]
+        block_start, count, _ = LAYOUTS[layout_code][block_code]
+        timestamp = cast(
+            literal(observed_at, type_=String()),
+            DateTime(timezone=True),
+        )
+        statement = (
+            select(
+                Location.code,
+                Template.version,
+                Instance.id,
+                Instance.modbus_base_address,
+                Slot.slot_number,
+                Slot.modbus_offset,
+                Parameter.code,
+                Parameter.version,
+                Parameter.data_type,
+                Unit.code,
+                Parameter.multiplier,
+                Parameter.raw_data_type,
+                Parameter.transform_config,
+            )
+            .join(Instance, Instance.location_id == Location.id)
+            .join(Template, Template.id == Instance.template_id)
+            .join(Slot, Slot.template_id == Template.id)
+            .join(Parameter, Parameter.id == Slot.parameter_id)
+            .outerjoin(Unit, Unit.id == Parameter.unit_id)
+            .where(
+                Location.code == asset_code,
+                Template.code == block_code,
+                Instance.valid_from <= timestamp,
+                (Instance.valid_to.is_(None)) | (Instance.valid_to > timestamp),
+            )
+            .order_by(Slot.slot_number)
+        )
+        with self.sessions() as session:
+            rows = session.execute(statement).all()
         if not rows:
             raise TemplateUnavailable("Unknown device, poll or instance at measurement time")
-        return Poll(*rows[0][:7], tuple(Parameter(*row[7:]) for row in rows))
+        if len({row[2] for row in rows}) != 1:
+            raise TemplateUnavailable("Multiple active instances match this poll")
 
-    def saved(self, key):
-        with self.connect() as conn:
-            row = conn.execute("SELECT result FROM processed_event WHERE event_key=%s", (key,)).fetchone()
-            return row[0] if row else None
+        base_register = rows[0][3]
+        parameters = []
+        for row in rows:
+            config = row[12]
+            parameters.append(
+                ResolvedParameter(
+                    output_key=config["output_key"],
+                    code=row[6],
+                    template_code=config["template_code"],
+                    version=row[7],
+                    offset=row[5],
+                    word_count=2 if row[11] == RawKind.uint32 else 1,
+                    data_type=row[8].value,
+                    unit=row[9],
+                    multiplier=str(row[10]),
+                    library_version=int(config["library_version"]),
+                    source=config["source"],
+                    instance_id=row[2],
+                    slot_number=row[4],
+                )
+            )
+        return Poll(
+            asset_code,
+            layout_code,
+            rows[0][1],
+            block_code,
+            base_register + block_start,
+            count,
+            word_order,
+            tuple(parameters),
+        )
 
-    def record(self, key, result, route, received_at):
-        with self.connect() as conn:
-            inserted = conn.execute("""
-                INSERT INTO processed_event VALUES (%s,%s,%s)
-                ON CONFLICT DO NOTHING RETURNING event_key
-            """, (key, result["payload_sha256"], Jsonb(result))).fetchone()
-            if not inserted:
-                return conn.execute("SELECT result FROM processed_event WHERE event_key=%s", (key,)).fetchone()[0]
-            with conn.cursor() as cur:
-                cur.executemany("""
-                    INSERT INTO measurement(instance_parameter_id,value,received_at,measured_at)
-                    VALUES (%s,%s,%s,%s)
-                """, ((p.instance_id, float(result["data"][p.output_key]), received_at,
-                       result["observed_at"]) for p in route.parameters))
+    def record(self, result, route, received_at):
+        if any(parameter.instance_id is None or parameter.slot_number is None
+               for parameter in route.parameters):
+            raise RuntimeError("Database poll parameter is missing its instance or slot id")
+        with self.sessions.begin() as session:
+            session.add_all(
+                Measurement(
+                    instance_id=parameter.instance_id,
+                    slot_number=parameter.slot_number,
+                    value=float(result["data"][parameter.output_key]),
+                    received_at=received_at,
+                    measured_at=result["observed_at"],
+                )
+                for parameter in route.parameters
+            )
         return result
+
+
+def _validate_schema(engine):
+    with engine.connect() as connection:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names(schema="telemetry"))
+        if tables != EXPECTED_TABLES:
+            raise RuntimeError(
+                "The telemetry schema must contain exactly the seven tables from the diagram; "
+                f"found {sorted(tables)}"
+            )
+        actual_columns = {
+            table: {column["name"] for column in inspector.get_columns(table, schema="telemetry")}
+            for table in tables
+        }
+        expected_columns = {
+            table.name: {column.name for column in table.columns}
+            for table in Base.metadata.tables.values()
+        }
+        if actual_columns != expected_columns:
+            raise RuntimeError("The telemetry table columns do not match the database diagram")
 
 
 def seed_demo(dsn):
     repo = PostgresTemplates(dsn)
-    with repo.connect() as conn:
-        conn.execute(Path(__file__).with_name("schema.sql").read_text())
-        # Serialize first-time demo initialization. Never overwrite configured instances.
-        conn.execute("SELECT pg_advisory_xact_lock(19674021)")
-        if conn.execute("SELECT EXISTS(SELECT FROM template)").fetchone()[0]:
+    schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+    with repo.engine.begin() as connection:
+        connection.exec_driver_sql(schema)
+    _validate_schema(repo.engine)
+
+    with repo.sessions.begin() as session:
+        if session.scalar(select(func.count()).select_from(Template)):
             return
+
+        locations = {}
         for code, name, kind, parent in ASSETS:
-            conn.execute("""INSERT INTO location(code,name,type,parent_id)
-                        VALUES (%s,%s,%s,(SELECT id FROM location WHERE code=%s))""",(code,name,kind,parent))
-        for code, name in UNITS.items():
-            conn.execute("INSERT INTO unit(code,name) VALUES (%s,%s)",(code,name))
-        for code,(kind,unit) in SEMANTICS.items():
-            conn.execute("""INSERT INTO parameter(code,name,data_type,unit_id)
-                        VALUES (%s,%s,%s,(SELECT id FROM unit WHERE code=%s))""",(code,code,kind,unit))
-        parameter_versions = {}
-        for code,(param,scale,width,source) in TEMPLATES.items():
-            family = conn.execute("INSERT INTO parameter_template(code,name) VALUES (%s,%s) RETURNING id",
-                                  (code,code)).fetchone()[0]
-            raw = "uint32" if width==2 else ("int16" if param=="temperature" else "uint16")
-            parameter_versions[code] = conn.execute("""
-                INSERT INTO parameter_template_version(parameter_template_id,parameter_id,version,
-                    multiplier,raw_data_type,transform_config,reason)
-                SELECT %s,id,1,%s,%s,%s,'Initial demo map' FROM parameter WHERE code=%s RETURNING id
-            """,(family,scale,raw,Jsonb({"source":source,"library_version":1}),param)).fetchone()[0]
-        versions = {}
-        for code,blocks in LAYOUTS.items():
-            family = conn.execute("INSERT INTO template(code,name) VALUES (%s,%s) RETURNING id",
-                                  (code,code)).fetchone()[0]
-            version = conn.execute("""INSERT INTO template_version(template_id,version,reason)
-                               VALUES (%s,1,'Initial demo map') RETURNING id""",(family,)).fetchone()[0]
-            versions[code] = version
-            for block,(start,count,params) in blocks.items():
-                conn.execute("INSERT INTO poll_block VALUES (%s,%s,'holding',%s,%s)",(version,block,start,count))
-                for key,script,offset in params:
-                    conn.execute("""INSERT INTO template_parameter(template_version_id,parameter_template_version_id,
-                          modbus_table,modbus_offset,output_key,block_code) VALUES (%s,%s,'holding',%s,%s,%s)""",
-                                 (version,parameter_versions[script],offset,key,block))
-            conn.execute("UPDATE template_version SET published=true WHERE id=%s",(version,))
-        for asset,(layout,base,order) in BINDINGS.items():
-            conn.execute("""INSERT INTO template_instance(location_id,template_version_id,valid_from,base_register,word_order)
-                        SELECT id,%s,'-infinity',%s,%s FROM location WHERE code=%s""",(versions[layout],base,order,asset))
-        for device,poll,asset,block in ROUTES:
-            conn.execute("INSERT INTO poll_route SELECT %s,%s,id,%s FROM location WHERE code=%s",
-                         (device,poll,block,asset))
+            location = Location(
+                code=code,
+                name=name,
+                location_type=LocationKind(kind),
+                parent_id=locations[parent].id if parent else None,
+            )
+            session.add(location)
+            session.flush()
+            locations[code] = location
+
+        units = {code: Unit(code=code, name=name) for code, name in UNITS.items()}
+        session.add_all(units.values())
+        session.flush()
+
+        template_by_block = {}
+        block_specs = []
+        for layout_code, block_map in LAYOUTS.items():
+            for block_code, (block_start, _, fields) in block_map.items():
+                template = Template(
+                    parent_id=None,
+                    version=1,
+                    code=block_code,
+                    name=f"{layout_code}: {block_code}",
+                )
+                session.add(template)
+                template_by_block[block_code] = template
+                block_specs.append((layout_code, block_code, block_start, fields))
+
+        session.flush()
+        parameter_slots = []
+        for layout_code, block_code, block_start, fields in block_specs:
+            template = template_by_block[block_code]
+            for slot_number, (output_key, template_code, offset) in enumerate(
+                sorted(fields, key=lambda field: field[0])
+            ):
+                parameter_code, multiplier, width, source = TEMPLATES[template_code]
+                data_type, unit_code = SEMANTICS[parameter_code]
+                raw_kind = (
+                    RawKind.uint32
+                    if width == 2
+                    else RawKind.int16 if parameter_code == "temperature" else RawKind.uint16
+                )
+                parameter = Parameter(
+                    parent_id=None,
+                    version=1,
+                    code=parameter_code,
+                    name=parameter_code,
+                    data_type=DataKind(data_type),
+                    unit_id=units[unit_code].id if unit_code else None,
+                    multiplier=float(multiplier),
+                    raw_data_type=raw_kind,
+                    transform_config={
+                        "source": source,
+                        "library_version": 1,
+                        "template_code": template_code,
+                        "output_key": output_key,
+                    },
+                )
+                session.add(parameter)
+                parameter_slots.append((template, parameter, slot_number, offset - block_start))
+
+        session.flush()
+        session.add_all(
+            Slot(
+                template_id=template.id,
+                parameter_id=parameter.id,
+                slot_number=slot_number,
+                modbus_offset=modbus_offset,
+            )
+            for template, parameter, slot_number, modbus_offset in parameter_slots
+        )
+        session.flush()
+
+        instances = []
+        for layout_code, block_code, block_start, _ in block_specs:
+            for asset_code, (bound_layout, base, _) in BINDINGS.items():
+                if bound_layout != layout_code:
+                    continue
+                instances.append(
+                    Instance(
+                        location_id=locations[asset_code].id,
+                        template_id=template_by_block[block_code].id,
+                        modbus_base_address=base,
+                        valid_from=cast(
+                            literal("-infinity", type_=String()),
+                            DateTime(timezone=True),
+                        ),
+                    )
+                )
+        session.add_all(instances)

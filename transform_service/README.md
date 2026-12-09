@@ -6,24 +6,21 @@
 
 ## Модель данных
 
-DDL находится в `service/schema.sql`, схема PostgreSQL называется `telemetry`. В ней все 11 таблиц диаграммы.
+DDL находится в `service/schema.sql`, схема PostgreSQL называется `telemetry`. В ней ровно семь таблиц с изображения. Их ORM-модели объявлены в `service/db_models.py`; чтение конфигурации, заполнение демонстрационными данными и запись измерений используют SQLAlchemy.
 
 | Таблицы | Назначение |
 |---|---|
-| location | Физический объект с кодом, именем, типом и ссылкой на родителя. |
-| unit, parameter | Единицы и семантические параметры с типом результата. |
-| parameter_template, parameter_template_version | Семейство и версия преобразования одного параметра. JSONB transform_config содержит текст Starlark в source и номер стандартной библиотеки в library_version. |
-| template, template_version | Семейство и версия раскладки объекта. parent_version_id сохраняет происхождение. |
-| template_parameter | Поле раскладки с таблицей Modbus, смещением и ссылкой на версию преобразования. |
-| template_instance | Назначение версии конкретному location на полуоткрытый интервал [valid_from, valid_to). Пустой конец означает открытый интервал. Пересечение интервалов для одного location запрещено. |
-| instance_parameter | Ссылка на конкретное поле конкретного экземпляра. PostgreSQL создаёт строки при добавлении экземпляра. Составные внешние ключи проверяют принадлежность одной версии раскладки. |
-| measurement | Одна строка на показание. received_at — время начала обработки сервисом, measured_at — observed_at из входа. Для логических показаний DOUBLE PRECISION содержит 0 или 1, JSON сохраняет boolean. |
+| location | Физическое место, его иерархия, тип и описание. |
+| unit | Справочник единиц измерения. |
+| parameter | Версия параметра и его преобразования; parent_id хранит предыдущую версию. transform_config хранит Starlark в `source`, номер библиотеки, выходной ключ и код шаблона параметра. |
+| template | Версия шаблона с self-ссылкой на предыдущую версию. |
+| slot | Позиция параметра в версии шаблона и смещение Modbus. |
+| instance | Привязка версии шаблона к месту на период действия с базовым адресом Modbus. |
+| measurement | Значение слота с временем получения и временем измерения. |
 
-### Дополнения к изображению
+`location.type` поддерживает enterprise, plant, workshop, room и cabinet; `parameter.data_type` — double и boolean; `parameter.raw_data_type` — int16, uint16 и uint32. Выходной ключ и код шаблона параметра хранятся в JSONB `transform_config`, так как на диаграмме для них нет отдельных колонок.
 
-В отдельные таблицы вынесены маршрутизация MQTT (`poll_route`), диапазоны опросов (`poll_block`) и результаты обработанных событий для повторной доставки (`processed_event`). Технические поля сохраняют выходной ключ параметра, код блока, базовый адрес, порядок слов, причину изменения и признак публикации. После создания экземпляра маршрут ищется по паре device_id и poll_id, затем по observed_at выбирается экземпляр. Ошибка при отсутствии действующей конфигурации записывается в rejected/.
-
-Списки enum на рисунке не раскрыты. В реализации location_kind включает enterprise, plant, workshop, room, cabinet. Результаты используют double и boolean. Сырые значения используют int16, uint16 и uint32, регистровые таблицы — holding и input. Демонстрационные блоки отнесены к holding. Конкретную таблицу на оборудовании определяет конфигурация опроса. Для запуска поверх существующей БД команды потребуется сверить физический DDL, имена схем и значения enum.
+В диаграмме нет MQTT-маршрутов и описания диапазонов чтения. Сопоставление device/poll с местом и блоком, размер блока и порядок слов поэтому остаются в `service/fixtures.py`; сами параметры, шаблоны, экземпляры и измерения читаются и записываются через ORM. Идентификатор входного события также отсутствует в семи таблицах: повторы проверяются по файлам JSON, но восстановить атомарно результат при сбое между фиксацией измерений и записью файла без дополнительного поля или таблицы невозможно.
 
 ## Запуск демонстрации
 
@@ -42,24 +39,23 @@ docker compose exec -T db psql -U demo -d templates -c 'SELECT count(*) FROM tel
 docker compose cp worker:/data/decoded ./decoded
 ```
 
-Ожидается 152 строки и 24 файла. После повторной отправки тех же событий количество сохраняется. В режиме postgres регистрация события и вставка всех его измерений происходят в одной транзакции. Затем подписчик записывает JSON и подтверждает доставку. Если процесс остановится между фиксацией БД и записью файла, повторная доставка восстановит файл из сохранённого результата. Каждому событию нужен стабильный event_id и одинаковые байты при повторе.
+Ожидается 152 строки и 24 файла. Повторная отправка при наличии созданного JSON-файла не добавляет измерений. Для каждого события его измерения записываются одной ORM-транзакцией. Схема на изображении не содержит журнала событий, поэтому при аварии после коммита БД, но до записи JSON возможна повторная вставка измерений.
 
 Для запуска только с массивами установи TEMPLATE_BACKEND=fixture и используй отдельный Compose-проект. В этом режиме обработчик пишет файлы локально и доступ к PostgreSQL не требуется.
 
 ## Пример чтения
 
 ```sql
-SELECT l.code AS location_code, tp.output_key, m.value, u.code AS unit_code,
+SELECT l.code AS location_code, p.transform_config->>'output_key' AS output_key,
+       m.value, u.code AS unit_code,
        m.measured_at, m.received_at
 FROM telemetry.measurement m
-JOIN telemetry.instance_parameter ip ON ip.id = m.instance_parameter_id
-JOIN telemetry.template_instance i ON i.id = ip.template_instance_id
+JOIN telemetry.instance i ON i.id = m.instance_id
 JOIN telemetry.location l ON l.id = i.location_id
-JOIN telemetry.template_parameter tp ON tp.id = ip.template_parameter_id
-JOIN telemetry.parameter_template_version pv ON pv.id = tp.parameter_template_version_id
-JOIN telemetry.parameter p ON p.id = pv.parameter_id
+JOIN telemetry.slot s ON s.template_id = i.template_id AND s.slot_number = m.slot_number
+JOIN telemetry.parameter p ON p.id = s.parameter_id
 LEFT JOIN telemetry.unit u ON u.id = p.unit_id
-WHERE l.code = 'CC01' AND tp.output_key = 'temperature_c'
+WHERE l.code = 'CC01' AND p.transform_config->>'output_key' = 'temperature_c'
 ORDER BY m.measured_at;
 ```
 
@@ -67,14 +63,14 @@ ORDER BY m.measured_at;
 
 ## Переход с v2
 
-Для существующей конфигурации v2 выполни на копии базы `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/from_v2.sql` из корня проекта. Выполняй перенос при остановленных изменениях конфигурации и до seed-demo. Скрипт создаёт telemetry и копирует конфигурацию transform_config в одной транзакции. Переносятся версии, родительские связи, места, поля и маршруты. В v2 отсутствовали даты назначения, поэтому перенесённые текущие привязки получают открытый интервал от минус бесконечности. Даты создания версий при переносе отражают время миграции. Сохранённые в v2 файлы остаются историческим архивом. Для v3 используй отдельный выходной том. История измерений наполняется при обработке событий v3.
+Для миграции прежней конфигурации v2 используй `migrations/from_v2.sql` на копии базы. Схема на изображении не содержит таблиц маршрутов, поэтому пользовательские MQTT-маршруты после переноса нужно сверить с `service/fixtures.py`. Не запускай заполнение демоданными поверх существующей базы: сервис принимает только пустую схему или схему ровно из этих семи таблиц.
 
 ## Файлы проекта
 
 - service/mqtt_io.py и service/core.py — транспорт, проверка входа, обработка и запись JSON.
-- service/templates.py — чтение конфигурации, транзакционная запись измерений и заполнение демоданными.
+- service/db_models.py и service/templates.py — ORM-модели, чтение конфигурации, транзакционная запись измерений и заполнение демоданными.
 - service/star_worker.py и service/stdlib/ — выполнение одного скрипта на параметр с общей библиотекой.
 - examples/messages.json и examples/decoded.json — тестовый вход и выход.
 - tests/ и examples/verification.md — проверки и сведения о прогоне.
 
-Сервис принимает как нормализованный топик `sibur/modbus/<device_id>/<poll_id>`, так и ChirpStack uplink `application/<application_id>/device/<dev_eui>/event/up`. Для ChirpStack он использует `deduplicationId`, `time`, `deviceInfo.deviceName` и `object.words`; нулевой сдвиг слов сопоставляется с началом блока выбранного шаблона. Настройка из `object.setting` (индекс с нуля) выбирает poll для данного `deviceName` по карте `DEVICE_SETTINGS` в `service/fixtures.py`; соответствие повторяет `emulator/configuration/adapter/polls.json`. Для многопакетного uplink требуется предварительная сборка полного `object.words`; неполные пакеты отклоняются. Параметры подключения задаются через `DATABASE_URL`, `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_TLS` и `MQTT_CA_FILE`. При использовании отдельной роли обработчику нужны USAGE на схему, SELECT на конфигурацию и журнал событий, INSERT на measurement и processed_event, а также доступ к последовательности measurement.
+Сервис принимает как нормализованный топик `sibur/modbus/<device_id>/<poll_id>`, так и ChirpStack uplink `application/<application_id>/device/<dev_eui>/event/up`. Для ChirpStack он использует `deduplicationId`, `time`, `deviceInfo.deviceName` и `object.words`; нулевой сдвиг слов сопоставляется с началом блока выбранного шаблона. Настройка из `object.setting` (индекс с нуля) выбирает poll для данного `deviceName` по карте `DEVICE_SETTINGS` в `service/fixtures.py`; соответствие повторяет `emulator/configuration/adapter/polls.json`. Для многопакетного uplink требуется предварительная сборка полного `object.words`; неполные пакеты отклоняются. Параметры подключения задаются через `DATABASE_URL`, `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_TLS` и `MQTT_CA_FILE`. При использовании отдельной роли обработчику нужны USAGE на схему, SELECT на location, unit, parameter, template, slot и instance, INSERT на measurement и USAGE на его identity sequence. Запуск `seed-demo` дополнительно требует права создавать объекты схемы и записывать демонстрационные данные.
