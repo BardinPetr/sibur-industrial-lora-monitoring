@@ -1,6 +1,6 @@
 # Стенд ChirpStack (СИБУР)
 
-Шкаф с датчиками держит таблицу **Modbus RTU**. Конвертер **СИ-23-485** её опрашивает и шлёт LoRaWAN. **Вега БС-2.2** (Packet Forwarder) отдаёт UDP `:1700` на этот сервер. ChirpStack принимает, расшифровывает **OTAA** (ABP с фиксированными ключами на предприятии ИБ запретил), сам пишет сырьё в `chirpstack_as.event_up` и публикует события в MQTT. Дальше — зона команды: сервис Никиты подписан на этот топик, разбирает кадры СИ-23 и по шаблонам пишет измерения в Timescale.
+Шкаф с датчиками держит таблицу **Modbus RTU**. Конвертер **СИ-23-485** её опрашивает и шлёт LoRaWAN. **Вега БС-2.2** (Packet Forwarder) отдаёт UDP `:1700` на этот сервер. ChirpStack принимает, расшифровывает **OTAA** (ABP с фиксированными ключами на предприятии ИБ запретил), сам пишет сырьё в `chirpstack_as.event_up` и публикует события в MQTT. Дальше — зона команды: сервис tranform подписан на этот топик, разбирает кадры СИ-23 и по шаблонам пишет измерения в Timescale.
 
 ```
 датчики ──Modbus RTU──► шкаф (edge) ──RS-485──► СИ-23-485
@@ -13,10 +13,10 @@
                                               ├─ DB  chirpstack_as.event_up   (сырьё, пишет сам ChirpStack)
                                               └─ MQTT application/…/event/up  (после JS-кодека)
                                                     │
-                                              код команды (Никита): подписка на топик,
+                                              код команды : подписка на топик,
                                               разбор СИ-23 ──► преобразование по шаблонам
                                                     │ запись
-                                              telemetry.measurement (Данил, Timescale)
+                                              telemetry.measurement (Timescale)
 ```
 
 Эмулятор (`research/sim.py`) подменяет шкаф+СИ-23+радио и бьёт в тот же UDP `:1700`. Compose тот же, что на тестовом стенде.
@@ -36,10 +36,14 @@
 | Часть | Запуск |
 | --- | --- |
 | 1. ChirpStack + Timescale + MQTT-брокер (инфраструктура) | `cd emulator && docker compose up -d` |
-| 2. Transform: разбор СИ-23, запись измерений (Никита) | `docker run -d --name sibur-transform-worker-v3 --restart unless-stopped --network sibur-stand -v sibur-transform-decoded:/data -e OUTPUT_DIR=/data -e MQTT_HOST=mosquitto -e MQTT_CLIENT_ID=sibur-transform-v3 -e TEMPLATE_BACKEND=postgres -e DATABASE_URL=postgresql://telemetry:telemetry@postgres:5432/chirpstack transform_service-worker python -m service consume` |
+| 2. Transform: разбор СИ-23, запись измерений| `docker run -d --name sibur-transform-worker-v3 --restart unless-stopped --network sibur-stand -v sibur-transform-decoded:/data -e OUTPUT_DIR=/data -e MQTT_HOST=mosquitto -e MQTT_CLIENT_ID=sibur-transform-v3 -e TEMPLATE_BACKEND=postgres -e DATABASE_URL=postgresql://telemetry:telemetry@postgres:5432/chirpstack transform_service-worker python -m service consume` |
 | 3. Эмулятор шкафа (сим) | `./emulator.sh start` · стоп: `./emulator.sh stop` · состояние: `./emulator.sh status` |
+| 4. Пульт: веб-интерфейс управления (шлюзы/устройства/живые данные) | `cd ../pult && docker compose up -d --build` → http://localhost:8081 |
 
-На чистой машине шаг 1 сам создаёт: сертификаты (шлюз по умолчанию `0102030405060708`), базу/роль `chirpstack_as`, схему `telemetry` с ролью. Одноразово после него: API-ключ ChirpStack в `research/api_token.txt` (веб `:8080`), `./emulator.sh provision` — регистрация устройств, и seed конфига — команда из раздела «Вход для команды и БД».
+Зоны репозитория: `emulator/` — ChirpStack и стенд, `pult/` — веб-пульт (фронт + бэк),
+`transform_service/` — сервис команды. Подробнее — README в каждой папке.
+
+На чистой машине шаг 1 сам создаёт: сертификаты (шлюз по умолчанию `0102030405060708`), базу/роль `chirpstack_as`, схему `telemetry` с ролью. Одноразово после него: API-ключ ChirpStack в `research/api_token.txt` (веб `:8080` → Network Server → API keys → Add, галочка **Is admin**), `./emulator.sh provision` — регистрация устройств, и seed конфига — команда из раздела «Вход для команды и БД».
 
 Сертификаты MQTT в `pki/` создаются сами при первом старте (шлюз по умолчанию `0102030405060708`).
 
@@ -62,7 +66,8 @@ ChirpStack) и живые распаршенные данные вместо DBe
 | `1883` | MQTT без TLS, только localhost |
 | `5433` | Timescale |
 
-Стоп: `docker compose down`. Сброс базы: `docker compose down -v`.
+Стоп: `docker compose down`. ⚠️ `docker compose down -v` — полный сброс: удаляет устройства,
+ключи, сессии и измерения. На стенде с реальным железом не использовать.
 
 ---
 
@@ -86,10 +91,13 @@ docker compose up -d
 
 ### 3. Включить «шкаф»
 
+Проще всего — `./emulator.sh start` (сам поднимает venv, читает `research/devices.json` и
+`configuration/polls.json`, опрос раз в 15 с). Вручную то же самое:
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # если ещё нет
 .venv/bin/python research/sim.py --devices-file research/devices.json \
-    --polls configuration/polls.json --cabinet --interval 30
+    --polls configuration/polls.json --cabinet --interval 15
 ```
 
 В логе: `JoinAccept OK`, `шкаф запущен`. ChirpStack раскладывает события в `chirpstack_as.event_up` и `application/…/event/up` — это вход для кода команды.
@@ -137,11 +145,19 @@ Packet Forwarder на БС: сервер = IP этой машины, порт **
 
 В ChirpStack — запись шлюза с **тем же** Gateway ID, что в Packet Forwarder. Без записи кадры до MQTT дойдут, ChirpStack их отбросит.
 
-Если мост ставят **на саму БС** (MQTT/TLS на `:8883` вместо UDP наружу): сертификат `docker compose run --rm pki <GATEWAY_ID>`, файлы на БС, шаблон `edge/chirpstack-gateway-bridge.toml`.
+Если мост ставят **на саму БС** (MQTT/TLS на `:8883` вместо UDP наружу): сертификат `docker compose run --rm pki <GATEWAY_ID>`, файлы на БС, шаблон `edge/chirpstack-gateway-bridge.toml`. Есть готовый **пакет для БС** — мост + конфиг + сертификат + `install.sh` собираются одной командой:
+
+```bash
+./bs-archive/build-bs-archive.sh <GATEWAY_ID> [SERVER_IP]   # → ~/Downloads/bs-<ID>.tar.gz
+```
+
+Подробности — `bs-archive/README.md` (установка на БС, packet forwarder, грабли).
 
 ### 3. Каждое СИ-23-485
 
-В конфигураторе Вега снимаешь DevEUI и AppKey. В ChirpStack устройство и OTAA-ключ — через API (команда `add` или REST), не через SQL.
+Быстрее всего — через пульт: **Устройства → Привязать** (имя, DevEUI, ключ — профиль СИ-23 создастся сам).
+
+Вручную: в конфигураторе Вега снимаешь DevEUI и AppKey. В ChirpStack устройство и OTAA-ключ — через API (команда `add` или REST), не через SQL.
 
 В `configuration/polls.json` добавь этот DevEUI и список опросов **в том же порядке**, что настройки в конфигураторе. Эту карту используют разбор СИ-23 и конфигурация в `telemetry` — держи синхронно с конфигуратором Вега.
 
@@ -153,7 +169,7 @@ Packet Forwarder на БС: сервер = IP этой машины, порт **
 
 ## Вход для команды и БД
 
-Вход для кода команды — топик `application/<app>/device/<devEui>/event/up`: `data` (расшифрованный кадр Вега), `object` (разбор JS-кодека), `deviceInfo`/`rxInfo`/`txInfo` (метаданные радио). Разбор СИ-23, очередь и преобразование по шаблонам — внутри сервиса команды (Никита); запись измерений — `telemetry.measurement` (Данил). Карта опросов стенда — `configuration/polls.json`.
+Вход для кода команды — топик `application/<app>/device/<devEui>/event/up`: `data` (расшифрованный кадр Вега), `object` (разбор JS-кодека), `deviceInfo`/`rxInfo`/`txInfo` (метаданные радио). Разбор СИ-23, очередь и преобразование по шаблонам — внутри сервиса команды; запись измерений — `telemetry.measurement`. Карта опросов стенда — `configuration/polls.json`.
 
 Один Timescale. Init в `configuration/postgresql/initdb/` — только на **пустой** том (`docker compose down -v` сбрасывает данные). DDL команды не копируется: монтируется `transform_service/service/schema.sql`.
 
