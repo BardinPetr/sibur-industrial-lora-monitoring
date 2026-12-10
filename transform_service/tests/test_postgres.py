@@ -9,7 +9,7 @@ from unittest.mock import patch
 from sqlalchemy import func, inspect, select
 
 from service.core import JsonSink, Transformer
-from service.db_models import Measurement
+from service.db_models import DeviceSetting, Measurement
 from service.fixtures import MESSAGES
 from service.templates import PostgresTemplates, seed_demo
 
@@ -22,6 +22,21 @@ class PostgresTests(unittest.TestCase):
             self.assertFalse(inspect(conn).has_schema("telemetry"))
         seed_demo(repo.dsn)
         seed_demo(repo.dsn)
+        with repo.sessions.begin() as session:
+            mapping = session.scalar(
+                select(DeviceSetting).where(
+                    DeviceSetting.device_name == "si23-demo-b",
+                    DeviceSetting.setting_number == 3,
+                )
+            )
+            if mapping is None:
+                self.fail("seed_demo did not create setting 3 for si23-demo-b")
+            mapping.device_eui = "0011223344556602"
+        route = repo.resolve_setting(
+            "si23-demo-b", "0011223344556602", 3, "2026-12-03T11:51:53.965045405+00:00"
+        )
+        self.assertEqual(route.poll_id, "pc02-full")
+        self.assertEqual(route.start, 0x0320)
         with tempfile.TemporaryDirectory() as folder:
             sink = JsonSink(folder)
             transformer = Transformer(repo, sink)

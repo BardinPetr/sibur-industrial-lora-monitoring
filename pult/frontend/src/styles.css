@@ -16,7 +16,7 @@ nav { display: flex; gap: 6px; }
 .form { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field label { font-size: 12px; color: #667; }
-.field input { border: 1px solid #cbd5e0; border-radius: 6px; padding: 8px 10px; font-size: 14px; min-width: 220px; }
+.field input, .field select { border: 1px solid #cbd5e0; border-radius: 6px; padding: 8px 10px; font-size: 14px; min-width: 220px; }
 .btn { border: 0; background: #1a73e8; color: #fff; padding: 9px 16px; border-radius: 8px; cursor: pointer; font-size: 14px; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.danger { background: #fff; color: #b3261e; border: 1px solid #e5b5b2; padding: 5px 10px; font-size: 13px; }

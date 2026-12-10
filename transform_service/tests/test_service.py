@@ -1,12 +1,16 @@
 import base64
 import json
+import struct
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from service.core import JsonSink, TOPIC_PREFIX, Transformer, run_starlark, Rejected
+from service.core import (
+    JsonSink, TOPIC_PREFIX, Transformer, modbus_crc16, parse_vega_fragment,
+    run_starlark, words_from_chunk, Rejected,
+)
 from service.fixtures import LAYOUTS, MESSAGES, ROUTES
 from service.templates import FixtureTemplates
 from service.db_models import Base
@@ -18,6 +22,13 @@ def envelope(event):
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def vega_data(reason, setting, total_size, chunk, packet_index, packet_count):
+    header = struct.pack(
+        "<BBHBBB", reason, setting, total_size, len(chunk), packet_index, packet_count
+    )
+    return base64.b64encode(header + chunk).decode("ascii")
 
 
 class ServiceTests(unittest.TestCase):
@@ -44,6 +55,11 @@ class ServiceTests(unittest.TestCase):
             "instance": {
                 "id", "location_id", "template_id", "modbus_base_address", "valid_from",
                 "valid_to",
+            },
+            "device_setting": {
+                "id", "device_eui", "device_name", "setting_number", "poll_id",
+                "block_code", "instance_id", "register_count", "word_order", "map_name", "map_sha256",
+                "valid_from", "valid_to",
             },
             "measurement": {
                 "id", "instance_id", "slot_number", "value", "received_at", "measured_at",
@@ -118,6 +134,95 @@ class ServiceTests(unittest.TestCase):
         status, path = self.worker.handle(topic, json.dumps(event).encode())
         self.assertEqual(status, "rejected")
         self.assertIn("reassembled", read(path)["reason"])
+
+    def test_chirpstack_non_13_fragments_are_reassembled_before_transform(self):
+        topic = "application/app/device/0011223344556601/event/up"
+        common = {
+            "time": "2026-12-03T11:51:53.965045405+00:00",
+            "deviceInfo": {"deviceName": "si23-demo-a", "devEui": "0011223344556601"},
+        }
+
+        def fragment(event_id, index, chunk):
+            return {
+                **common,
+                "deduplicationId": event_id,
+                "data": vega_data(4, 0, 4, bytes.fromhex(chunk), index, 2),
+                "object": {
+                    "reason": 4.0, "setting": 0.0, "totalSize": 4.0,
+                    "chunkSize": 2.0, "packetIndex": float(index), "packetCount": 2.0,
+                    "chunk": chunk,
+                },
+            }
+
+        first = json.dumps(fragment("uplink-frag-0", 0, "0926")).encode()
+        status, path = self.worker.handle(topic, first)
+        self.assertEqual((status, path), ("pending", None))
+        self.assertEqual(self.worker.handle(topic, first), ("pending", None))
+
+        final = json.dumps(fragment("uplink-frag-1", 1, "11d7")).encode()
+        status, path = self.worker.handle(topic, final)
+        self.assertEqual(status, "decoded")
+        result = read(path)
+        self.assertEqual(result["event_id"], "uplink-frag-0")
+        self.assertEqual(result["poll_id"], "cc01-env")
+        self.assertEqual(result["data"], {"temperature_c": 23.42, "humidity_pct": 45.67})
+
+    def test_chirpstack_non_13_single_packet_is_transformed(self):
+        event = {
+            "deduplicationId": "uplink-single",
+            "time": "2026-12-03T11:51:53.965045405+00:00",
+            "deviceInfo": {"deviceName": "si23-demo-a", "devEui": "0011223344556601"},
+            "data": vega_data(4, 0, 4, bytes.fromhex("092611d7"), 0, 1),
+            "object": {
+                "reason": 4.0, "setting": 0.0, "totalSize": 4.0,
+                "chunkSize": 4.0, "packetIndex": 0.0, "packetCount": 1.0,
+                "chunk": "",
+            },
+        }
+        topic = "application/app/device/0011223344556601/event/up"
+        status, path = self.worker.handle(topic, json.dumps(event).encode())
+        self.assertEqual(status, "decoded")
+        self.assertEqual(read(path)["data"],
+                         {"temperature_c": 23.42, "humidity_pct": 45.67})
+
+    def test_chirpstack_non_13_23_byte_modbus_response_is_decoded(self):
+        words = [2200, 2210, 2250, 2260, 0, 400, 4550, 2240, 7601]
+        pdu = bytes([1, 3, len(words) * 2]) + b"".join(
+            word.to_bytes(2, "big") for word in words
+        )
+        chunk = pdu + modbus_crc16(pdu).to_bytes(2, "little")
+        self.assertEqual(len(chunk), 23)
+        event = {
+            "deduplicationId": "uplink-rtu",
+            "time": "2026-12-03T11:51:53.965045405+00:00",
+            "deviceInfo": {"deviceName": "si23-demo-a", "devEui": "0011223344556601"},
+            "data": vega_data(4, 4, 23, chunk, 0, 1),
+            "object": {
+                "reason": 4.0, "setting": 4.0, "totalSize": 23.0,
+                "chunkSize": 23.0, "packetIndex": 0.0, "packetCount": 1.0,
+                "chunk": chunk.hex(),
+            },
+        }
+        topic = "application/app/device/0011223344556601/event/up"
+        status, path = self.worker.handle(topic, json.dumps(event).encode())
+        self.assertEqual(status, "decoded")
+        result = read(path)
+        self.assertEqual(result["data"]["temperature_1_c"], 22.0)
+        self.assertEqual(result["data"]["humidity_pct"], 45.5)
+        self.assertEqual(result["data"]["pressure_mmhg"], 760.1)
+
+    def test_chirpstack_reason_4_payload_uses_declared_chunk_size(self):
+        event = {
+            "data": "BAIJAAkAARABAQMGCVYRqAAA",
+            "object": {
+                "setting": 2.0, "reason": 4.0, "totalSize": 9.0,
+                "packetCount": 1.0, "packetIndex": 0.0, "chunkSize": 9.0,
+                "chunk": "",
+            },
+        }
+        parsed = parse_vega_fragment(event, event["object"])
+        self.assertEqual(parsed, (4, 2, 9, 1, 0, bytes.fromhex("010306095611a80000")))
+        self.assertEqual(words_from_chunk(parsed[-1]), [0x0956, 0x11A8, 0])
 
     def test_shared_layout_emits_typed_measurements(self):
         _, first = self.handle(MESSAGES[0])

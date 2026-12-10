@@ -29,3 +29,4 @@ class Poll:
     count: int
     word_order: str
     parameters: tuple[Parameter, ...]
+    poll_id: str | None = None

@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Optional
 
 import grpc
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+import psycopg
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -23,6 +24,7 @@ from sibur_chirpstack.config import Settings
 
 import db as dbm
 import live
+from map_import import MAX_MAP_SIZE, MapImportError, import_device_map
 
 # ---------- клиент ChirpStack (лениво, пересоздаём при смене ключа) ----------
 _cs: Optional[ChirpStackAPI] = None
@@ -201,6 +203,58 @@ def devices_delete(dev_eui: str):
     except ChirpStackError as e:
         raise _cs_err(e)
     return {"ok": True, "message": f"Устройство {eui} отвязано (удалено из ChirpStack)"}
+
+
+# ---------- карты регистров ----------
+def _find_device_by_eui(eui):
+    c = cs()
+    try:
+        app_id = c.find_application(c.default_tenant_id(), prov.APP_NAME)
+        if not app_id:
+            return None
+        return next((item for item in c.list_devices(app_id) if item.dev_eui.lower() == eui), None)
+    except ChirpStackError as e:
+        raise _cs_err(e)
+
+
+@app.post("/api/device-maps/import")
+async def device_map_import(dev_eui: str = Form(...), file: UploadFile = File(...)):
+    eui = norm_hex(dev_eui, 16, "DevEUI")
+    content = await file.read(MAX_MAP_SIZE + 1)
+    await file.close()
+    if not content:
+        raise HTTPException(400, "Файл карты пуст")
+    if len(content) > MAX_MAP_SIZE:
+        raise HTTPException(400, f"Размер YAML не должен превышать {MAX_MAP_SIZE} байт")
+
+    device = await asyncio.to_thread(_find_device_by_eui, eui)
+    if device is None:
+        raise HTTPException(404, f"Устройство {eui} не найдено в ChirpStack")
+
+    try:
+        imported = await asyncio.to_thread(
+            import_device_map, dbm.DATABASE_URL, eui, device.name, file.filename or "", content
+        )
+    except MapImportError as e:
+        raise HTTPException(400, str(e))
+    except psycopg.Error as e:
+        raise HTTPException(503, f"Не удалось сохранить карту в БД: {e}")
+
+    if imported["already_imported"]:
+        message = f"Карта {imported['map_name']} уже импортирована для {device.name}"
+    else:
+        message = (
+            f"Карта {imported['map_name']} привязана к {device.name}: "
+            f"{imported['settings']} настроек, {imported['parameters']} параметров"
+        )
+    return {
+        "ok": True,
+        "message": message,
+        "map_name": imported["map_name"],
+        "settings": imported["settings"],
+        "parameters": imported["parameters"],
+        "already_imported": imported["already_imported"],
+    }
 
 
 # ---------- измерения ----------
