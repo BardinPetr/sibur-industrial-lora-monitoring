@@ -4,6 +4,7 @@ import os
 import signal
 import ssl
 import threading
+import time
 
 import paho.mqtt.client as mqtt
 
@@ -59,7 +60,10 @@ def run():
     host = os.getenv("SCADA_MQTT_HOST", "mqtt")
     tls = os.getenv("SCADA_MQTT_TLS", "0") == "1"
     port = int(os.getenv("SCADA_MQTT_PORT", "8883" if tls else "1883"))
-    repository = ScadaRepository(os.getenv("DATABASE_URL"))
+    metadata_refresh_interval = float(os.getenv("SCADA_METADATA_REFRESH_INTERVAL", "60"))
+    if metadata_refresh_interval < 5:
+        raise ValueError("SCADA_METADATA_REFRESH_INTERVAL must be at least 5 seconds")
+    repository = ScadaRepository(os.getenv("DATABASE_URL"), metadata_refresh_interval)
     client = create_client()
     stopping = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
@@ -79,7 +83,7 @@ def run():
         log.info("Connected to SCADA MQTT broker %s:%s", host, port)
         while not stopping.is_set():
             try:
-                publish(client, repository.get_latest_by_cabinet(), topic_template, qos, retain)
+                publish(client, repository.get_latest_by_cabinet(time.monotonic()), topic_template, qos, retain)
             except Exception:
                 log.exception("SCADA publishing cycle failed; will retry")
             stopping.wait(interval)

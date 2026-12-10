@@ -77,15 +77,15 @@ ORDER BY m.measured_at;
 
 ## Публикация измерений во внешнюю SCADA по MQTT
 
-`scada-publisher` — отдельный процесс. Он не меняет входящий MQTT-обработчик: раз в `SCADA_PUBLISH_INTERVAL` секунд читает из PostgreSQL последнее измерение каждого слота активного экземпляра шкафа, объединяет параметры шкафа и публикует JSON в отдельный исходящий MQTT-брокер.
+`scada-publisher` — отдельный процесс. Он не меняет входящий MQTT-обработчик: раз в `SCADA_PUBLISH_INTERVAL` секунд читает из PostgreSQL последние измерения, обогащает их метаданными из кэша и публикует JSON в отдельный исходящий MQTT-брокер. Горячая таблица `measurement` читается простым запросом без JOIN. Холодные метаданные (иерархия location, активные instances, slots и параметры) загружаются отдельно и обновляются раз в `SCADA_METADATA_REFRESH_INTERVAL` секунд (по умолчанию 60).
 
 Формат сообщения соответствует настройке SCADA через JSONPath:
 
 ```json
-{"object":{"temperature_c":23.5,"humidity_pct":45.67}}
+{"object":{"ENTERPRISE.PLANT.ROOM.CC01.temperature_c":23.5,"ENTERPRISE.PLANT.ROOM.CC01.humidity_pct":45.67}}
 ```
 
-Для `CC01` топик по умолчанию — `pir4400/cr110/device/cc01/rx`. Ключи берутся из `parameter.transform_config.output_key`; boolean-параметры публикуются как JSON `true`/`false`. Параметры без измерений не включаются в пакет. Для каждого параметра выбирается последнее значение по `measured_at`, а при одинаковом времени — запись с большим `measurement.id`.
+Для `CC01` топик по умолчанию — `pir4400/cr110/device/cc01/rx`. Ключ JSON — полный тег, собранный из `location.code` от корня иерархии до шкафа плюс `parameter.transform_config.output_key` (например, `ENTERPRISE.PLANT.ROOM.CC01.temperature_c`). Boolean-параметры публикуются как JSON `true`/`false`. Параметры без измерений не включаются в пакет. Для каждой пары `instance_id` и `slot_number` выбирается последнее значение по `measured_at`, а при одинаковом времени — запись с большим `measurement.id`.
 
 ### Локальный запуск всего проекта
 
@@ -144,6 +144,16 @@ docker compose logs -f scada-publisher
 mosquitto_sub -h localhost -p 1883 -t 'pir4400/cr110/device/+/rx' -v
 ```
 
+### Кэш метаданных и SCADA-теги
+
+Полный тег формируется как `location.code` для всей цепочки от корневого элемента до шкафа, затем добавляется `output_key`. Коды локаций и `output_key` должны быть непустыми сегментами без точки. Кэш обновляется по таймеру `SCADA_METADATA_REFRESH_INTERVAL`; отдельного события инвалидации кэша в текущей версии системы нет. Поэтому изменение структуры или конфигурации попадёт в publisher после очередного обновления кэша. Интервал можно уменьшить при необходимости.
+
+Для существующей БД создай индекс, ускоряющий выбор последних измерений по активным экземплярам:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/scada_measurement_index.sql
+```
+
 ### Подключение брокера предприятия
 
 Параметры можно задать в `.env` рядом с `compose.yaml`. Не коммить реальные пароли и сертификаты:
@@ -157,6 +167,7 @@ SCADA_MQTT_PASSWORD=пароль
 SCADA_MQTT_CA_FILE=/certs/ca.crt
 SCADA_TOPIC_TEMPLATE=pir4400/cr110/device/{cabinet}/rx
 SCADA_PUBLISH_INTERVAL=5
+SCADA_METADATA_REFRESH_INTERVAL=60
 SCADA_MQTT_QOS=1
 SCADA_MQTT_RETAIN=0
 ```

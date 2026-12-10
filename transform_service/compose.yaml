@@ -45,6 +45,7 @@ services:
       SCADA_MQTT_RETAIN: ${SCADA_MQTT_RETAIN:-0}
       SCADA_TOPIC_TEMPLATE: ${SCADA_TOPIC_TEMPLATE:-pir4400/cr110/device/{cabinet}/rx}
       SCADA_PUBLISH_INTERVAL: ${SCADA_PUBLISH_INTERVAL:-5}
+      SCADA_METADATA_REFRESH_INTERVAL: ${SCADA_METADATA_REFRESH_INTERVAL:-60}
     restart: unless-stopped
     stop_grace_period: 20s
     init: true

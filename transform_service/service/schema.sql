@@ -84,3 +84,5 @@ CREATE INDEX IF NOT EXISTS instance_location_template_period
     ON instance(location_id, template_id, valid_from);
 CREATE INDEX IF NOT EXISTS measurement_instance_time
     ON measurement(instance_id, measured_at);
+CREATE INDEX IF NOT EXISTS measurement_instance_slot_latest
+    ON measurement(instance_id, slot_number, measured_at DESC, id DESC);
