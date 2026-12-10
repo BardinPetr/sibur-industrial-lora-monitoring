@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -138,6 +139,53 @@ class Instance(Base):
     location_id: Mapped[int] = mapped_column(ForeignKey(f"{SCHEMA}.location.id"), nullable=False)
     template_id: Mapped[int] = mapped_column(ForeignKey(f"{SCHEMA}.template.id"), nullable=False)
     modbus_base_address: Mapped[int] = mapped_column(Integer, nullable=False)
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DeviceSetting(Base):
+    __tablename__ = "device_setting"
+    __table_args__ = (
+        CheckConstraint("setting_number >= 0"),
+        CheckConstraint("register_count BETWEEN 1 AND 125"),
+        CheckConstraint("word_order IN ('high_first', 'low_first')"),
+        CheckConstraint("valid_to IS NULL OR valid_from < valid_to"),
+        Index(
+            "device_setting_eui_setting_period",
+            "device_eui",
+            "setting_number",
+            "valid_from",
+            unique=True,
+            postgresql_where=text("device_eui IS NOT NULL"),
+        ),
+        Index(
+            "device_setting_eui_setting_current",
+            "device_eui",
+            "setting_number",
+            unique=True,
+            postgresql_where=text("device_eui IS NOT NULL AND valid_to IS NULL"),
+        ),
+        Index(
+            "device_setting_name_poll_period",
+            "device_name",
+            "poll_id",
+            "valid_from",
+            unique=True,
+        ),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
+    device_eui: Mapped[str | None] = mapped_column(Text)
+    device_name: Mapped[str] = mapped_column(Text, nullable=False)
+    setting_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    poll_id: Mapped[str] = mapped_column(Text, nullable=False)
+    block_code: Mapped[str] = mapped_column(Text, nullable=False)
+    instance_id: Mapped[int] = mapped_column(ForeignKey(f"{SCHEMA}.instance.id"), nullable=False)
+    register_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    word_order: Mapped[str] = mapped_column(Text, nullable=False)
+    map_name: Mapped[str] = mapped_column(Text, nullable=False)
+    map_sha256: Mapped[str] = mapped_column(Text, nullable=False)
     valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

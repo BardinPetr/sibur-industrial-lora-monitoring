@@ -38,6 +38,14 @@ export type EventRow = {
 }
 
 export type Mutation = { ok: boolean; created: boolean; message: string }
+export type MapImport = {
+  ok: boolean
+  message: string
+  map_name: string
+  settings: number
+  parameters: number
+  already_imported: boolean
+}
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init)
@@ -67,6 +75,12 @@ export const api = {
   bindDevice: (name: string, dev_eui: string, nwk_key: string) =>
     req<Mutation>('/api/devices', post('/api/devices', { name, dev_eui, nwk_key })),
   delDevice: (eui: string) => req<Mutation>(`/api/devices/${eui}`, { method: 'DELETE' }),
+  importMap: (dev_eui: string, file: File) => {
+    const form = new FormData()
+    form.append('dev_eui', dev_eui)
+    form.append('file', file)
+    return req<MapImport>('/api/device-maps/import', { method: 'POST', body: form })
+  },
   measurements: (limit = 100) => req<Measurement[]>(`/api/measurements?limit=${limit}`),
 }
 

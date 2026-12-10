@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, Device, fmtTime, normHex } from '../api'
 
 export default function Devices() {
@@ -6,6 +6,9 @@ export default function Devices() {
   const [name, setName] = useState('')
   const [eui, setEui] = useState('')
   const [key, setKey] = useState('')
+  const [mapDevice, setMapDevice] = useState('')
+  const [mapFile, setMapFile] = useState<File | null>(null)
+  const mapFileInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
@@ -27,6 +30,21 @@ export default function Devices() {
       setMsg(r.message)
       setEui(''); setKey('')
       load()
+    } catch (e: any) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const importMap = async () => {
+    if (!mapDevice || !mapFile) return
+    setMsg(''); setErr(''); setBusy(true)
+    try {
+      const result = await api.importMap(mapDevice, mapFile)
+      setMsg(result.message)
+      setMapFile(null)
+      if (mapFileInput.current) mapFileInput.current.value = ''
     } catch (e: any) {
       setErr(e.message)
     } finally {
@@ -70,6 +88,37 @@ export default function Devices() {
         <div className="hint">
           Всё остальное — регион, класс, профиль, JoinEUI, ключи — пульт сделает сам. От тебя только три строчки
           и кнопка.
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>Загрузить карту регистров</h2>
+        <div className="form">
+          <div className="field">
+            <label>Устройство ChirpStack</label>
+            <select value={mapDevice} onChange={(e) => setMapDevice(e.target.value)}>
+              <option value="">Выбери устройство</option>
+              {rows.map((d) => (
+                <option key={d.dev_eui} value={d.dev_eui}>{d.name} ({d.dev_eui})</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label>YAML-карта регистров</label>
+            <input
+              ref={mapFileInput}
+              type="file"
+              accept=".yaml,.yml"
+              onChange={(e) => setMapFile(e.currentTarget.files?.[0] ?? null)}
+            />
+          </div>
+          <button className="btn" disabled={busy || !mapDevice || !mapFile} onClick={importMap}>
+            Импортировать
+          </button>
+        </div>
+        <div className="hint">
+          Все settings карты будут привязаны к выбранному DevEUI. Места определяются по именам
+          регистров, а если их недостаточно — по имени диапазона.
         </div>
       </div>
 
