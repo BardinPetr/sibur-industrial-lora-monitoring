@@ -45,11 +45,17 @@
 
 Веб: http://localhost:8080 — `admin` / `admin`.
 
+Проще — **веб-пульт**: http://localhost:8081 — шлюзы, устройства (три поля и кнопка вместо веба
+ChirpStack) и живые распаршенные данные вместо DBeaver. Нужен тот же API-ключ
+(`research/api_token.txt`). Пульт — отдельный сервис со своим compose в соседней папке `pult/`,
+поднимается независимо от стенда: `cd ../pult && docker compose up -d --build`.
+
 Порты:
 
 | Порт | Зачем |
 | --- | --- |
 | `8080` | веб ChirpStack |
+| `8081` | веб-пульт: http://localhost:8081 |
 | `8090` | REST API |
 | `1700/udp` | Packet Forwarder Вега БС / эмулятор → мост |
 | `8883` | MQTT/TLS (мост в compose или мост на БС) |
@@ -199,7 +205,8 @@ docker run --rm --network sibur-stand \
 | `8080` | gRPC (предпочтительный) |
 | `8090` | REST-прокси, Swagger: http://localhost:8090 |
 
-Один раз нужен API-ключ **сервера** (не тенанта): веб **Network Server → API keys → Add**, либо после логина в UI. Сохрани в `research/api_token.txt` или в `CHIRPSTACK_TOKEN`. Дальше веб не нужен.
+Один раз нужен API-ключ **сервера** (не тенанта): веб **Network Server → API keys → Add**, галочка **Is admin**,
+либо после логина в UI. Сохрани в `research/api_token.txt` или в `CHIRPSTACK_TOKEN`. Дальше веб не нужен.
 
 ### CLI (gRPC)
 

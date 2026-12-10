@@ -1,0 +1,248 @@
+"""Веб-пульт ChirpStack: шлюзы, устройства и живые данные в одном окне.
+
+Бэкенд переиспользует sibur_chirpstack (gRPC + MQTT) и читает telemetry.measurement.
+Фронтенд — React (web/frontend), собирается в Dockerfile и раздаётся отсюда же.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import time
+from pathlib import Path
+from typing import Optional
+
+import grpc
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from sibur_chirpstack import ChirpStackAPI, ChirpStackError
+from sibur_chirpstack import provision as prov
+from sibur_chirpstack.config import Settings
+
+import db as dbm
+import live
+
+# ---------- клиент ChirpStack (лениво, пересоздаём при смене ключа) ----------
+_cs: Optional[ChirpStackAPI] = None
+_cs_token: Optional[str] = None
+
+
+def cs() -> ChirpStackAPI:
+    global _cs, _cs_token
+    s = Settings()
+    if not s.token:
+        raise HTTPException(503, "Нет API-ключа ChirpStack. Открой http://localhost:8080 (admin/admin) → "
+                                 "Network Server → API Keys → Add API key, поставь галку Is admin "
+                                 "и вставь ключ одной строкой в файл emulator/research/api_token.txt")
+    if _cs is None or _cs_token != s.token:
+        if _cs is not None:
+            _cs.close()
+        try:
+            _cs = ChirpStackAPI(s.api, s.token, s.api_tls)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"Не подключиться к ChirpStack ({s.api}): {e}")
+        _cs_token = s.token
+    return _cs
+
+
+def norm_hex(value: str, n: int, what: str) -> str:
+    v = re.sub(r"[^0-9a-fA-F]", "", value or "").lower()
+    if len(v) != n:
+        raise HTTPException(400, f"{what}: нужно ровно {n} hex-символов "
+                                 "(разделители типа двоеточий допустимы — отбрасываются)")
+    return v
+
+
+def _unix_iso(t: Optional[float]) -> Optional[str]:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else None
+
+
+def _proto_iso(ts) -> Optional[str]:
+    try:
+        return ts.ToDatetime().isoformat() if ts and (ts.seconds or ts.nanos) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cs_err(e: ChirpStackError) -> HTTPException:
+    if e.code == grpc.StatusCode.NOT_FOUND:
+        return HTTPException(404, "Не найдено в ChirpStack")
+    if e.code == grpc.StatusCode.UNAVAILABLE:
+        return HTTPException(502, "ChirpStack недоступен (сервис не запущен?)")
+    return HTTPException(502, f"ChirpStack: {e.details or e}")
+
+
+app = FastAPI(title="Пульт ChirpStack", docs_url=None, redoc_url=None)
+
+
+@app.on_event("startup")
+def _start_live():
+    live.start()
+
+
+# ---------- состояние (шапка интерфейса) ----------
+@app.get("/api/health")
+def health():
+    h: dict = {"token": bool(Settings().token), "chirpstack": False,
+               "mqtt": live.state(), "db": False}
+    try:
+        cs().default_tenant_id()
+        h["chirpstack"] = True
+    except Exception as e:  # noqa: BLE001
+        h["chirpstack_error"] = getattr(e, "detail", None) or str(e)
+    try:
+        dbm.last_id()
+        h["db"] = True
+    except Exception as e:  # noqa: BLE001
+        h["db_error"] = str(e)
+    return h
+
+
+# ---------- шлюзы ----------
+class GatewayIn(BaseModel):
+    gateway_id: str
+    name: Optional[str] = None
+
+
+@app.get("/api/gateways")
+def gateways_list():
+    try:
+        items = cs().list_gateways()
+    except ChirpStackError as e:
+        raise _cs_err(e)
+    return [{"gateway_id": g.gateway_id, "name": g.name,
+             "last_seen": _proto_iso(getattr(g, "last_seen_at", None))} for g in items]
+
+
+@app.post("/api/gateways")
+def gateways_add(body: GatewayIn):
+    gid = norm_hex(body.gateway_id, 16, "Gateway ID")
+    c = cs()
+    try:
+        created = c.ensure_gateway(gid, c.default_tenant_id(), body.name)
+    except ChirpStackError as e:
+        raise _cs_err(e)
+    msg = (f"Шлюз {gid} добавлен. Если он в сети, Last seen оживёт в течение минуты."
+           if created else f"Шлюз {gid} уже был в ChirpStack — оставил как есть.")
+    return {"ok": True, "created": created, "message": msg}
+
+
+@app.delete("/api/gateways/{gateway_id}")
+def gateways_delete(gateway_id: str):
+    try:
+        cs().delete_gateway(gateway_id.strip().lower())
+    except ChirpStackError as e:
+        raise _cs_err(e)
+    return {"ok": True, "message": f"Шлюз {gateway_id} удалён из ChirpStack"}
+
+class DeviceIn(BaseModel):
+    name: str
+    dev_eui: str
+    nwk_key: str
+
+
+@app.get("/api/devices")
+def devices_list():
+    c = cs()
+    try:
+        app_id = c.find_application(c.default_tenant_id(), prov.APP_NAME)
+        if not app_id:
+            return []
+        out = []
+        for d in c.list_devices(app_id):
+            st = c.get_device(d.dev_eui)
+            out.append({"dev_eui": d.dev_eui, "name": d.name,
+                        "last_seen": _unix_iso(st.last_seen_at) if st else None,
+                        "activated": st.activated if st else False,
+                        "dev_addr": (st.dev_addr if st else None) or None,
+                        "class": st.class_enabled if st else None})
+        return out
+    except ChirpStackError as e:
+        raise _cs_err(e)
+
+
+@app.post("/api/devices")
+def devices_bind(body: DeviceIn):
+    """«Привязать устройство»: три поля на входе, вся кухня — здесь."""
+    name = (body.name or "").strip()
+    if not name:
+        raise HTTPException(400, "Укажи имя устройства")
+    eui = norm_hex(body.dev_eui, 16, "DevEUI")
+    key = norm_hex(body.nwk_key, 32, "Ключ")
+    c = cs()
+    try:
+        tenant = c.default_tenant_id()
+        profile = c.ensure_device_profile(prov.si23_profile(tenant))
+        app_id = c.ensure_application(tenant, prov.APP_NAME)
+        existed = c.get_device(eui) is not None
+        created = c.ensure_device(eui, app_id, profile, name=name,
+                                  join_eui="0000000000000000", tags={"site": "stand"})
+        c.set_otaa_keys(eui, key)
+        c.flush_dev_nonces(eui)
+    except ChirpStackError as e:
+        raise _cs_err(e)
+    if existed:
+        msg = f"{name} ({eui}): уже был в ChirpStack — обновил имя и ключи. " \
+              "Чтобы переподключиться, сделай join на устройстве заново."
+    else:
+        msg = f"{name} ({eui}): привязано. Профиль СИ-23 и приложение созданы автоматически, " \
+              "ключи записаны. Ждём join — статус сменится на «активно», " \
+              "данные появятся на вкладке «Данные»."
+    return {"ok": True, "created": not existed, "message": msg}
+
+
+@app.delete("/api/devices/{dev_eui}")
+def devices_delete(dev_eui: str):
+    eui = norm_hex(dev_eui, 16, "DevEUI")
+    try:
+        cs().delete_device(eui)
+    except ChirpStackError as e:
+        raise _cs_err(e)
+    return {"ok": True, "message": f"Устройство {eui} отвязано (удалено из ChirpStack)"}
+
+
+# ---------- измерения ----------
+@app.get("/api/measurements")
+def measurements(limit: int = 100, after: Optional[int] = None):
+    try:
+        return dbm.measurements(min(max(limit, 1), 1000), after)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(503, f"БД недоступна: {e}")
+
+
+# ---------- живой поток ----------
+@app.websocket("/ws/live")
+async def ws_live(ws: WebSocket):
+    await ws.accept()
+    cursor, ev_cursor = 0, 0
+    try:
+        try:
+            head = dbm.measurements(limit=40)  # последние 40, по убыванию id
+            cursor = head[0]["id"] if head else dbm.last_id()
+            await ws.send_json({"kind": "measurements", "rows": list(reversed(head))})
+        except Exception as e:  # noqa: BLE001
+            await ws.send_json({"kind": "error", "text": f"БД: {e}"})
+        while True:
+            await asyncio.sleep(1)
+            try:
+                rows = dbm.measurements(after=cursor, limit=500)
+                if rows:
+                    cursor = rows[-1]["id"]
+                    await ws.send_json({"kind": "measurements", "rows": rows})
+            except Exception as e:  # noqa: BLE001
+                await ws.send_json({"kind": "error", "text": f"БД: {e}"})
+            evs = live.drain(ev_cursor)
+            if evs:
+                ev_cursor = evs[-1]["seq"]
+                await ws.send_json({"kind": "events", "events": evs})
+    except WebSocketDisconnect:
+        return
+
+
+# ---------- статика фронтенда (в конце, чтобы не пережать /api) ----------
+STATIC = Path(os.getenv("STATIC_DIR", "/app/static"))
+if STATIC.is_dir():
+    app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="ui")
+

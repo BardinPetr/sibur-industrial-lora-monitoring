@@ -1,0 +1,9 @@
+# Бэкенд пульта (всё в одном: API + WS + раздача статики фронтенда)
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+psycopg[binary]>=3.2,<4
+# клиентская обвязка sibur_chirpstack
+paho-mqtt>=2.1,<3
+grpcio>=1.60
+chirpstack-api>=4.8
+protobuf>=4.25

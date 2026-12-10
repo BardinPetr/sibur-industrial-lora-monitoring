@@ -101,6 +101,7 @@ class Gateway:
         self.t0 = time.monotonic()
         self.eui = eui
         self.addr = (host, port)
+        self.last_stat = 0.0  # чтобы ChirpStack видел Last seen: stats-кадр раз в 30 с
 
     def tmst(self):
         return int((time.monotonic() - self.t0) * 1e6) & 0xFFFFFFFF
@@ -108,6 +109,9 @@ class Gateway:
     def keepalive(self):
         for link in self.links:
             link.keepalive()
+        if time.monotonic() - self.last_stat > 30:
+            self.send_stat()
+            self.last_stat = time.monotonic()
 
     def send_stat(self):
         stat = {"time": time.strftime("%Y-%m-%d %H:%M:%S GMT", time.gmtime()), "rxnb": 1, "rxok": 1,

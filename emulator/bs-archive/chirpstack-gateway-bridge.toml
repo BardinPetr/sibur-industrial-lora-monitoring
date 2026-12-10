@@ -1,0 +1,34 @@
+# ChirpStack Gateway Bridge для реальной базовой станции.
+# Packet Forwarder БС шлёт Semtech UDP на localhost:1700, мост переводит это в MQTT
+# и по TLS с клиентским сертификатом отправляет на центральный сервер.
+# UDP остаётся внутри БС — наружу идёт только зашифрованный MQTT (:8883, mTLS).
+
+[general]
+log_level=4   # 4=info, 5=debug
+
+[backend]
+type="semtech_udp"
+
+  [backend.semtech_udp]
+  udp_bind="0.0.0.0:1700"
+
+[integration]
+marshaler="json"
+
+  [integration.mqtt]
+  # Без префикса региона: в ChirpStack у ru864 topic_prefix="" — топики gateway/<EUI>/...
+  event_topic_template="gateway/{{ .GatewayID }}/event/{{ .EventType }}"
+  state_topic_template="gateway/{{ .GatewayID }}/state/{{ .StateType }}"
+  command_topic_template="gateway/{{ .GatewayID }}/command/#"
+
+    [integration.mqtt.auth]
+    type="generic"
+
+      [integration.mqtt.auth.generic]
+      # Адрес центрального сервера (подставляется при сборке архива).
+      servers=["ssl://SERVER_IP:8883"]
+      username=""
+      password=""
+      ca_cert="/etc/chirpstack-gateway-bridge/certs/ca.crt"
+      tls_cert="/etc/chirpstack-gateway-bridge/certs/gw.crt"
+      tls_key="/etc/chirpstack-gateway-bridge/certs/gw.key"
