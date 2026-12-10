@@ -405,7 +405,7 @@ def _load_or_create_setting(conn, spec, setting, root_id):
         INSERT INTO telemetry.instance (
             location_id, template_id, modbus_base_address, valid_from
         )
-        VALUES (%s, %s, %s, '-infinity')
+        VALUES (%s, %s, %s, now())
         RETURNING id
         """,
         (location_id, template_id, setting.start_reg),
@@ -469,6 +469,8 @@ def import_device_map(dsn, dev_eui, device_name, filename, content):
         for setting in spec.settings:
             instance_id, _ = _load_or_create_setting(conn, spec, setting, root_id)
             poll_id = f"{dev_eui.lower()}-s{setting.number}"
+            # Открытый период: valid_from = момент импорта, valid_to = NULL.
+            # '-infinity' нельзя: ORM transform'а не читает такие timestamp'ы.
             conn.execute(
                 """
                 INSERT INTO telemetry.device_setting (
@@ -477,13 +479,13 @@ def import_device_map(dsn, dev_eui, device_name, filename, content):
                 )
                 VALUES (
                     %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    CASE WHEN %s THEN now() ELSE '-infinity'::timestamptz END
+                    now()
                 )
                 """,
                 (
                     dev_eui.lower(), device_name, setting.number, poll_id,
                     f"setting_{setting.number}", instance_id,
-                    setting.count, spec.word_order, spec.code, spec.sha256, has_history,
+                    setting.count, spec.word_order, spec.code, spec.sha256,
                 ),
             )
             imported.append(setting)
