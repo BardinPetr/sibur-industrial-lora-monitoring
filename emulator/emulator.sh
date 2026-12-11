@@ -57,15 +57,13 @@ cmd_status() {
         || echo "  не запущен (docker run … transform_service-worker …)"
     echo "— последние измерения (Timescale):"
     docker compose exec -T postgres psql -U telemetry -d chirpstack -c \
-      "select l.code as шкаф, tp.output_key as параметр, m.value, u.code as ед, m.measured_at \
+      "select l.code as шкаф, p.transform_config->>'output_key' as параметр, m.value, u.code as ед, m.measured_at \
        from telemetry.measurement m \
-       join telemetry.instance_parameter ip on ip.id=m.instance_parameter_id \
-       join telemetry.template_instance i on i.id=ip.template_instance_id \
+       join telemetry.instance i on i.id=m.instance_id \
        join telemetry.location l on l.id=i.location_id \
-       join telemetry.template_parameter tp on tp.id=ip.template_parameter_id \
-       left join telemetry.unit u on u.id=(select p.unit_id from telemetry.parameter p \
-         join telemetry.parameter_template_version pv on pv.parameter_id=p.id \
-         where pv.id=tp.parameter_template_version_id) \
+       join telemetry.slot s on s.template_id=i.template_id and s.slot_number=m.slot_number \
+       join telemetry.parameter p on p.id=s.parameter_id \
+       left join telemetry.unit u on u.id=p.unit_id \
        order by m.id desc limit 5" 2>/dev/null \
         || echo "  БД/схема telemetry недоступны (worker или seed ещё не поднимались)"
 }
