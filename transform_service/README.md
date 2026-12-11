@@ -75,3 +75,110 @@ ORDER BY m.measured_at;
 - tests/ и examples/verification.md — проверки и сведения о прогоне.
 
 Сервис принимает как нормализованный топик `sibur/modbus/<device_id>/<poll_id>`, так и ChirpStack uplink `application/<application_id>/device/<dev_eui>/event/up`. Для `reason = 13` он использует `object.words`; для других причин использует `object.chunk`, а если он пуст, извлекает chunk из исходного Base64-поля `data`. Для кадров с `reason != 13` извлечённый chunk — последние `chunkSize` байт после общего заголовка; два дополнительных байта перед ним допускаются по формату наблюдавшегося кадра. Фрагменты собираются по DevEUI и setting с проверкой индексов и итогового размера. Собранные байты разбираются как 16-битные регистры, Modbus read response без CRC или Modbus RTU read response с проверкой CRC. Неполные сообщения остаются в памяти до получения следующих частей или истечения тайм-аута. Для PostgreSQL `object.setting` ищется в `telemetry.device_setting` по DevEUI; нормализованный топик ищется по имени устройства и poll ID. В режиме `fixture` соответствия по-прежнему задаются в `service/fixtures.py`. Параметры подключения задаются через `DATABASE_URL`, `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_TLS` и `MQTT_CA_FILE`. При использовании отдельной роли обработчику нужны USAGE на схему, SELECT на location, unit, parameter, template, slot, instance и device_setting, INSERT на measurement и USAGE на его identity sequence. Запуск `seed-demo` дополнительно требует права создавать объекты схемы и записывать демонстрационные данные.
+
+## Публикация измерений во внешнюю SCADA по MQTT
+
+`scada-publisher` — отдельный процесс. Он не меняет входящий MQTT-обработчик: раз в `SCADA_PUBLISH_INTERVAL` секунд читает из PostgreSQL последние измерения, обогащает их метаданными из кэша и публикует JSON в отдельный исходящий MQTT-брокер. Горячая таблица `measurement` читается простым запросом без JOIN. Холодные метаданные (активные instances шкафов, slots и параметры) загружаются отдельно и обновляются раз в `SCADA_METADATA_REFRESH_INTERVAL` секунд (по умолчанию 60).
+
+Формат сообщения соответствует контракту с предприятием (`docs/prod_materials/info_from_owner.md`): SCADA читает теги по JSONPath `$.object.<key>`, ключ — имя параметра из таблицы регистров (`output_key`). Примеры имён в контракте (`$.object.temperature`) относятся к демо, для продуктива имена сверяются с таблицей регистров:
+
+```json
+{"object":{"temperature_c":23.5,"humidity_pct":45.67,"door_open":false}}
+```
+
+Публикуются шкафы (`location.type = cabinet`) и помещение (`room`). Для `CC01` топик по умолчанию — `pir4400/cr110/device/cc01/rx`, для `ROOM` — `pir4400/cr110/device/room/rx`. Ключ JSON — `parameter.transform_config.output_key` (например, `temperature_c`), имя из карты регистров; без кода шкафа и иерархии: шкаф задаёт топик, полный тег собирает SCADA. Внутри одного шкафа ключи уникальны; дубликат останавливает публикацию с ошибкой. Boolean-параметры публикуются как JSON `true`/`false`. Параметры без измерений не включаются в пакет. Для каждой пары `instance_id` и `slot_number` выбирается последнее значение по `measured_at`, а при одинаковом времени — запись с большим `measurement.id`.
+
+### Локальный запуск всего проекта
+
+Команды выполняются из `transform_service`. Используй отдельное имя Compose-проекта, чтобы не пересечься с другими запусками:
+
+```bash
+export COMPOSE_PROJECT_NAME=sibur-v3
+export TEMPLATE_BACKEND=postgres
+
+docker compose --profile postgres up -d --build --wait db mqtt worker
+```
+
+Если это чистая демонстрационная БД, один раз заполни её конфигурацией:
+
+```bash
+docker compose run --rm --no-deps worker python -m service seed-demo
+```
+
+Запусти обработчик входящих сообщений и исходящий SCADA Publisher:
+
+```bash
+docker compose --profile postgres up -d --wait worker scada-publisher
+```
+
+Для генерации тестовых входящих измерений используй демонстрационный сценарий:
+
+```bash
+docker compose exec -T worker python -m service publish-demo
+docker compose exec -T worker python -m tests.verify_demo /data --wait 30
+```
+
+Посмотри, что измерения появились в БД:
+
+```bash
+docker compose exec -T db psql -U demo -d templates -c \
+  "SELECT l.code, count(*) FROM telemetry.measurement m JOIN telemetry.instance i ON i.id=m.instance_id JOIN telemetry.location l ON l.id=i.location_id GROUP BY l.code ORDER BY l.code"
+```
+
+### Проверка исходящих MQTT-сообщений
+
+В другом окне терминала подпишись на все исходящие топики:
+
+```bash
+docker compose exec mqtt mosquitto_sub -h localhost -t 'pir4400/cr110/device/+/rx' -v
+```
+
+Затем дождись очередного цикла публикации (по умолчанию до 5 секунд). Должны появиться сообщения с топиками шкафов и JSON в формате `{"object": {...}}`. В логах Publisher будут строки `Published ...`:
+
+```bash
+docker compose logs -f scada-publisher
+```
+
+Локальный брокер также доступен с хоста на `localhost:1883`. Например, если установлен Mosquitto CLI:
+
+```bash
+mosquitto_sub -h localhost -p 1883 -t 'pir4400/cr110/device/+/rx' -v
+```
+
+### Кэш метаданных и SCADA-ключи
+
+Ключ — `output_key`, он должен соответствовать `[A-Za-z0-9_]{1,80}`. Кэш обновляется по таймеру `SCADA_METADATA_REFRESH_INTERVAL`; отдельного события инвалидации кэша в текущей версии системы нет. Поэтому изменение структуры или конфигурации попадёт в publisher после очередного обновления кэша. Интервал можно уменьшить при необходимости.
+
+Для существующей БД создай индекс, ускоряющий выбор последних измерений по активным экземплярам:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/scada_measurement_index.sql
+```
+
+### Подключение брокера предприятия
+
+Параметры можно задать в `.env` рядом с `compose.yaml`. Не коммить реальные пароли и сертификаты:
+
+```dotenv
+SCADA_MQTT_HOST=адрес-брокера-предприятия
+SCADA_MQTT_PORT=8883
+SCADA_MQTT_TLS=1
+SCADA_MQTT_USERNAME=имя-пользователя
+SCADA_MQTT_PASSWORD=пароль
+SCADA_MQTT_CA_FILE=/certs/ca.crt
+SCADA_TOPIC_TEMPLATE=pir4400/cr110/device/{cabinet}/rx
+SCADA_PUBLISH_INTERVAL=5
+SCADA_METADATA_REFRESH_INTERVAL=60
+SCADA_MQTT_QOS=1
+SCADA_MQTT_RETAIN=0
+```
+
+Для TLS-файлов нужно добавить read-only volume с сертификатами в сервис `scada-publisher`, а `SCADA_MQTT_CA_FILE` должен указывать на путь внутри контейнера. Адрес, порт, TLS, учётные данные, разрешённые топики и формат JSON необходимо сверить с администратором брокера/SCADA перед подключением к производственной среде. До получения этих сведений используй локальный брокер.
+
+### Остановка
+
+```bash
+docker compose --profile postgres down
+```
+
+Данные PostgreSQL и Mosquitto сохраняются в Docker volumes. Чтобы полностью удалить демонстрационные данные вместе с томами, используй `docker compose --profile postgres down -v` — эта команда необратимо удаляет локальную БД.

@@ -109,3 +109,5 @@ CREATE UNIQUE INDEX IF NOT EXISTS device_setting_name_poll_period
     ON device_setting (device_name, poll_id, valid_from);
 CREATE INDEX IF NOT EXISTS measurement_instance_time
     ON measurement(instance_id, measured_at);
+CREATE INDEX IF NOT EXISTS measurement_instance_slot_latest
+    ON measurement(instance_id, slot_number, measured_at DESC, id DESC);
