@@ -42,6 +42,20 @@ class ServiceTests(unittest.TestCase):
     def handle(self, event, **kwargs):
         return self.worker.handle(*envelope(event), **kwargs)
 
+    def reject_event(self, event, **kwargs):
+        with self.assertLogs("service.core", level="ERROR") as captured:
+            status, path = self.handle(event, **kwargs)
+        self.assertEqual(status, "rejected")
+        self.assertIsNone(path)
+        return "\n".join(captured.output)
+
+    def reject_raw(self, topic, payload, **kwargs):
+        with self.assertLogs("service.core", level="ERROR") as captured:
+            status, path = self.worker.handle(topic, payload, **kwargs)
+        self.assertEqual(status, "rejected")
+        self.assertIsNone(path)
+        return "\n".join(captured.output)
+
     def test_orm_matches_database_diagram(self):
         expected = {
             "location": {"id", "parent_id", "code", "name", "type", "description"},
@@ -113,9 +127,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result["observed_at"], event["time"])
         event["deduplicationId"] = "71a8bcec-cfe2-4abb-a2db-7e7ad59cf3bc"
         event["object"]["words"][0] += 0.5
-        status, path = self.worker.handle(topic, json.dumps(event).encode())
-        self.assertEqual(status, "rejected")
-        self.assertIn("16-bit words", read(path)["reason"])
+        self.assertIn("16-bit words", self.reject_raw(topic, json.dumps(event).encode()))
 
     def test_chirpstack_uplink_rejects_mismatched_topic_and_fragments(self):
         event = {
@@ -128,12 +140,12 @@ class ServiceTests(unittest.TestCase):
             },
         }
         topic = "application/app/device/0011223344556602/event/up"
-        status, path = self.worker.handle(topic.replace("6602", "6601"), json.dumps(event).encode())
-        self.assertEqual(status, "rejected")
-        self.assertIn("does not match", read(path)["reason"])
-        status, path = self.worker.handle(topic, json.dumps(event).encode())
-        self.assertEqual(status, "rejected")
-        self.assertIn("reassembled", read(path)["reason"])
+        wrong_topic = topic.replace("6602", "6601")
+        self.assertIn(
+            "does not match",
+            self.reject_raw(wrong_topic, json.dumps(event).encode()),
+        )
+        self.assertIn("reassembled", self.reject_raw(topic, json.dumps(event).encode()))
 
     def test_chirpstack_non_13_fragments_are_reassembled_before_transform(self):
         topic = "application/app/device/0011223344556601/event/up"
@@ -224,6 +236,50 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(parsed, (4, 2, 9, 1, 0, bytes.fromhex("010306095611a80000")))
         self.assertEqual(words_from_chunk(parsed[-1]), [0x0956, 0x11A8, 0])
 
+    def test_chirpstack_reason_6_uses_timestamped_modbus_header(self):
+        samples = [
+            (
+                "BusqHGsAFwAXAAEAAAEDFAkKCP0JagjaAAAiShFLCOYdvgDy",
+                {"reason": 6, "setting": 235, "totalSize": 7210, "chunkSize": 107,
+                 "packetIndex": 0, "packetCount": 23},
+                (6, 0, 23, 1, 0,
+                 bytes.fromhex("010314090a08fd096a08da0000224a114b08e61dbe00f2")),
+            ),
+            (
+                "BokoHGsCCQAJAAEQAQEDBgr7D7cAAA==",
+                {"reason": 6, "setting": 137, "totalSize": 7208, "chunkSize": 107,
+                 "packetIndex": 2, "packetCount": 9},
+                (6, 2, 9, 1, 0, bytes.fromhex("0103060afb0fb70000")),
+            ),
+            (
+                "Bu8oHGsRCwALAAEgAgEDCAyHAAAPtQAI",
+                {"reason": 6, "setting": 239, "totalSize": 7208, "chunkSize": 107,
+                 "packetIndex": 17, "packetCount": 11},
+                (6, 17, 11, 1, 0, bytes.fromhex("0103080c8700000fb50008")),
+            ),
+        ]
+        for encoded, old_metadata, expected in samples:
+            event = {"data": encoded, "object": {**old_metadata, "chunk": ""}}
+            with self.subTest(data=encoded):
+                parsed = parse_vega_fragment(event, event["object"])
+                self.assertEqual(parsed, expected)
+                corrected_metadata = {
+                    "reason": expected[0], "setting": expected[1], "totalSize": expected[2],
+                    "chunkSize": len(expected[5]), "packetIndex": expected[4],
+                    "packetCount": expected[3], "chunk": expected[5].hex(),
+                }
+                self.assertEqual(
+                    parse_vega_fragment(
+                        {"data": encoded}, corrected_metadata
+                    ),
+                    expected,
+                )
+
+        self.assertEqual(words_from_chunk(samples[0][2][-1]), [
+            0x090A, 0x08FD, 0x096A, 0x08DA, 0x0000,
+            0x224A, 0x114B, 0x08E6, 0x1DBE, 0x00F2,
+        ])
+
     def test_shared_layout_emits_typed_measurements(self):
         _, first = self.handle(MESSAGES[0])
         _, second = self.handle(MESSAGES[3])
@@ -257,61 +313,75 @@ class ServiceTests(unittest.TestCase):
     def test_same_id_with_changed_payload_is_quarantined(self):
         _, path = self.handle(MESSAGES[0])
         before = path.read_bytes()
-        status, rejected = self.handle({**MESSAGES[0], "registers": {"256": 100, "257": 200}})
-        self.assertEqual(status, "rejected")
-        self.assertIn("different payload", read(rejected)["reason"])
+        message = self.reject_event(
+            {**MESSAGES[0], "registers": {"256": 100, "257": 200}}
+        )
+        self.assertIn("different payload", message)
         self.assertEqual(path.read_bytes(), before)
 
     def test_wrong_topic(self):
         topic, payload = envelope(MESSAGES[0])
-        status, path = self.worker.handle(topic.replace("cc01", "cc14"), payload)
-        self.assertEqual(status, "rejected")
-        self.assertIn("does not match", read(path)["reason"])
+        self.assertIn("does not match", self.reject_raw(topic.replace("cc01", "cc14"), payload))
 
     def test_wrong_device(self):
-        status, path = self.handle({**MESSAGES[0], "device_id": "unconfigured"})
-        self.assertEqual(status, "rejected")
-        self.assertIn("Unknown device", read(path)["reason"])
+        self.assertIn(
+            "Unknown device",
+            self.reject_event({**MESSAGES[0], "device_id": "unconfigured"}),
+        )
 
     def test_incomplete_block(self):
-        status, path = self.handle({**MESSAGES[0], "registers": {"256": 100}})
-        self.assertEqual(status, "rejected")
-        self.assertIn("missing=['257']", read(path)["reason"])
+        self.assertIn(
+            "missing=['257']",
+            self.reject_event({**MESSAGES[0], "registers": {"256": 100}}),
+        )
 
     def test_extra_register(self):
-        status, path = self.handle({**MESSAGES[0], "registers": {"256": 1, "257": 2, "258": 3}})
-        self.assertEqual(status, "rejected")
-        self.assertIn("extra=['258']", read(path)["reason"])
+        self.assertIn(
+            "extra=['258']",
+            self.reject_event({**MESSAGES[0], "registers": {"256": 1, "257": 2, "258": 3}}),
+        )
 
     def test_invalid_register_types(self):
         for word in (True, -1, 65536, 1.5, "23"):
             with self.subTest(word=word):
-                self.assertEqual(self.handle({**MESSAGES[0], "registers": {"256": word}})[0],
-                                 "rejected")
+                self.reject_event({**MESSAGES[0], "registers": {"256": word}})
 
-    def test_bad_json_and_payload_preservation(self):
-        status, path = self.worker.handle(envelope(MESSAGES[0])[0], b"{bad")
-        self.assertEqual(status, "rejected")
-        self.assertEqual(base64.b64decode(read(path)["payload_base64"]), b"{bad")
+    def test_bad_json_is_logged_with_original_payload(self):
+        topic, _ = envelope(MESSAGES[0])
+        message = self.reject_raw(topic, b"{bad")
+        self.assertIn("Expected a UTF-8 JSON message", message)
+        self.assertIn("payload_bytes: 4", message)
+        self.assertIn(f"topic: {topic}", message)
+        self.assertIn("{bad", message)
+        self.assertFalse((self.root / "rejected").exists())
+
+    def test_decoded_event_logs_registers_and_readings(self):
+        with self.assertLogs("service.core", level="DEBUG") as captured:
+            status, _ = self.handle(MESSAGES[0])
+        self.assertEqual(status, "decoded")
+        message = "\n".join(captured.output)
+        self.assertIn("MQTT message received", message)
+        self.assertIn("Register block", message)
+        self.assertIn("Event decoded", message)
+        self.assertIn("temperature_c", message)
 
     def test_duplicate_json_keys(self):
         topic, payload = envelope(MESSAGES[0])
-        status, path = self.worker.handle(topic, payload.replace(b'"256": 2350', b'"256":1,"256":2'))
-        self.assertEqual(status, "rejected")
-        self.assertIn("Duplicate JSON key", read(path)["reason"])
+        message = self.reject_raw(
+            topic, payload.replace(b'"256": 2350', b'"256":1,"256":2')
+        )
+        self.assertIn("Duplicate JSON key", message)
 
     def test_qos_and_retained_messages(self):
-        self.assertEqual(self.handle(MESSAGES[0], qos=0)[0], "rejected")
-        self.assertEqual(self.handle(MESSAGES[0], retained=True)[0], "rejected")
+        self.reject_event(MESSAGES[0], qos=0)
+        self.reject_event(MESSAGES[0], retained=True)
 
     def test_bad_starlark_template(self):
         key = ("si23-demo-a", "cc01-env")
         route = self.repo.routes[key]
         broken = replace(route.parameters[0], source="def bad(")
         self.repo.routes[key] = replace(route, parameters=(broken, *route.parameters[1:]))
-        status, path = self.handle(MESSAGES[0])
-        self.assertEqual(status, "rejected")
-        self.assertIn("Starlark:", read(path)["reason"])
+        self.assertIn("Starlark:", self.reject_event(MESSAGES[0]))
 
     def test_non_numeric_starlark_output(self):
         route = self.repo.resolve("si23-demo-a", "cc01-env")
@@ -331,7 +401,7 @@ class ServiceTests(unittest.TestCase):
             ):
                 with self.assertRaises(OSError):
                     self.handle(MESSAGES[0])
-        self.assertFalse(list((self.root / "rejected").glob("*.json")))
+        self.assertFalse((self.root / "rejected").exists())
 
 
 if __name__ == "__main__":

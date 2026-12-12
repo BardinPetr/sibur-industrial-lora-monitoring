@@ -11,7 +11,15 @@ def main():
     parser = argparse.ArgumentParser(description="Modbus register transformation service")
     parser.add_argument("command", choices=["consume", "publish-demo", "seed-demo"])
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    level_name = os.getenv("LOG_LEVEL", "DEBUG").upper()
+    allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+    if level_name not in allowed_levels:
+        parser.error("LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR, or CRITICAL")
+    level = getattr(logging, level_name)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
     dsn = os.getenv("DATABASE_URL")
     if args.command == "seed-demo":
         seed_demo(dsn)

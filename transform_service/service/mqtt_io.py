@@ -81,7 +81,12 @@ def consume(transformer):
                 status = client.ack(message.mid, message.qos)
                 if status != mqtt.MQTT_ERR_SUCCESS:
                     raise RuntimeError(f"MQTT ACK failed: {status}")
-            output = path.name if path is not None else "awaiting-fragments"
+            if path is not None:
+                output = path.name
+            elif result == "pending":
+                output = "awaiting-fragments"
+            else:
+                output = "console"
             log.info("%s topic=%s output=%s", result, message.topic, output)
         except Exception as error:
             # Leave transient failures unacknowledged for the durable session.

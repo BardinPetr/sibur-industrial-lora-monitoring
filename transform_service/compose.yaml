@@ -30,6 +30,7 @@ services:
       TEMPLATE_BACKEND: ${TEMPLATE_BACKEND:-fixture}
       DATABASE_URL: postgresql://demo:local_demo_only@db:5432/templates
       OUTPUT_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
     volumes:
       - decoded_data:/data
     restart: on-failure

@@ -23,7 +23,6 @@ def verify(root):
         counts = Counter(m["key"] for m in row["measurements"])
         assert counts == dict.fromkeys(row["data"], 1)
         assert {m["key"]: m["value"] for m in row["measurements"]} == row["data"]
-    assert not list((root / "rejected").glob("*.json")), "Unexpected rejected messages"
     return sorted(rows, key=lambda row: row["event_id"])
 
 
