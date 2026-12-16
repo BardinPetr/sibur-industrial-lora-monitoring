@@ -3,6 +3,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -24,6 +25,7 @@ TOPIC_PREFIX = "sibur/modbus"
 CHIRPSTACK_UP_TOPIC = re.compile(
     r"application/[^/]+/device/([0-9a-fA-F]{16})/event/up"
 )
+log = logging.getLogger(__name__)
 
 
 class Rejected(ValueError):
@@ -45,6 +47,13 @@ def unique_object(items):
             raise Rejected(f"Duplicate JSON key: {key}")
         result[key] = value
     return result
+
+
+def payload_for_log(payload):
+    logged_payload = payload[:MAX_PAYLOAD].decode("utf-8", errors="backslashreplace")
+    if len(payload) > MAX_PAYLOAD:
+        logged_payload += f"\n[truncated: logged {MAX_PAYLOAD} of {len(payload)} bytes]"
+    return logged_payload
 
 
 def decode(topic, payload, fragments=None):
@@ -98,12 +107,74 @@ def modbus_crc16(data):
 
 
 VEGA_HEADER = struct.Struct("<BBHBBB")
+VEGA_FIELD_NAMES = ("reason", "setting", "totalSize", "chunkSize", "packetIndex", "packetCount")
+
+
+def parse_vega_frame(frame):
+    reason = frame[0] if frame else None
+    fields = {}
+
+    if reason in (4, 13):
+        if len(frame) < VEGA_HEADER.size + 1:
+            raise Rejected("Vega frame is shorter than its header and one data byte")
+        header = VEGA_HEADER.unpack_from(frame)
+        fields = dict(zip(VEGA_FIELD_NAMES, header))
+        if reason == 4 and len(frame) >= 10:
+            address_chunk = frame[9:]
+            if len(address_chunk) == fields["chunkSize"]:
+                fields["startAddress"] = int.from_bytes(frame[7:9], "little")
+                chunk = address_chunk
+            elif len(frame[7:]) == fields["chunkSize"]:
+                chunk = frame[7:]
+            else:
+                raise Rejected(
+                    f"Vega chunkSize {fields['chunkSize']} does not match "
+                    f"{len(address_chunk)} data bytes after the start address"
+                )
+        else:
+            chunk = frame[VEGA_HEADER.size:]
+    elif reason == 5:
+        if len(frame) < 12:
+            raise Rejected("Timestamped Vega frame is shorter than its header and one data byte")
+        fields = {
+            "reason": reason,
+            "timestamp": int.from_bytes(frame[1:5], "little"),
+            "setting": frame[5],
+            "totalSize": int.from_bytes(frame[6:8], "little"),
+            "chunkSize": frame[8],
+            "packetIndex": frame[9],
+            "packetCount": frame[10],
+        }
+        chunk = frame[11:]
+    elif reason == 6:
+        if len(frame) < 14:
+            raise Rejected("Timestamped Vega frame is shorter than its header and one data byte")
+        fields = {
+            "reason": reason,
+            "timestamp": int.from_bytes(frame[1:5], "little"),
+            "setting": frame[5],
+            "totalSize": int.from_bytes(frame[6:8], "little"),
+            "chunkSize": frame[8],
+            "packetIndex": frame[9],
+            "packetCount": frame[10],
+            "startAddress": int.from_bytes(frame[11:13], "little"),
+        }
+        chunk = frame[13:]
+    else:
+        raise Rejected(f"Unsupported Vega packet reason: {reason}")
+
+    if len(chunk) != fields["chunkSize"]:
+        raise Rejected(
+            f"Vega chunkSize {fields['chunkSize']} does not match "
+            f"{len(chunk)} data bytes"
+        )
+    return fields, chunk
 
 
 def parse_vega_fragment(value, obj):
     encoded = value.get("data")
     raw_chunk = None
-    fields = {
+    object_fields = {
         "reason": integer_number(obj.get("reason")),
         "setting": integer_number(obj.get("setting")),
         "totalSize": integer_number(obj.get("totalSize")),
@@ -111,7 +182,7 @@ def parse_vega_fragment(value, obj):
         "packetIndex": integer_number(obj.get("packetIndex")),
         "packetCount": integer_number(obj.get("packetCount")),
     }
-    if any(item is None for item in fields.values()):
+    if any(item is None for item in object_fields.values()):
         raise Rejected("Invalid Vega fragment metadata")
 
     if encoded is not None:
@@ -121,21 +192,17 @@ def parse_vega_fragment(value, obj):
             frame = base64.b64decode(encoded, validate=True)
         except (ValueError, binascii.Error) as error:
             raise Rejected("Invalid base64 ChirpStack data") from error
-        if len(frame) < VEGA_HEADER.size + 1:
-            raise Rejected("Vega frame is shorter than its header and one data byte")
-
-        header = VEGA_HEADER.unpack_from(frame)
-        header_fields = dict(zip(fields, header))
-        if fields != header_fields:
+        fields, raw_chunk = parse_vega_frame(frame)
+        legacy_fields = None
+        if len(frame) >= VEGA_HEADER.size:
+            legacy_fields = dict(zip(VEGA_FIELD_NAMES, VEGA_HEADER.unpack_from(frame)))
+        if (object_fields != {name: fields[name] for name in VEGA_FIELD_NAMES}
+                and object_fields != legacy_fields):
             raise Rejected("Decoded object metadata does not match the Vega frame")
         raw_body = frame[VEGA_HEADER.size:]
-        extra_header_size = len(raw_body) - fields["chunkSize"]
-        if extra_header_size == 0:
-            raw_chunk = raw_body
-        elif fields["reason"] != 13 and extra_header_size == 2:
-            raw_chunk = raw_body[extra_header_size:]
-        else:
-            raise Rejected("Vega chunkSize does not match raw frame data")
+    else:
+        fields = object_fields
+        raw_body = None
 
     reason = fields["reason"]
     setting = fields["setting"]
@@ -145,8 +212,8 @@ def parse_vega_fragment(value, obj):
     packet_count = fields["packetCount"]
     chunk_hex = obj.get("chunk")
     if isinstance(chunk_hex, str) and chunk_hex:
-        if (len(chunk_hex) not in (chunk_size * 2, (chunk_size + 2) * 2)
-                or re.fullmatch(r"[0-9a-fA-F]+", chunk_hex) is None):
+        if (re.fullmatch(r"[0-9a-fA-F]+", chunk_hex) is None
+                or len(chunk_hex) not in (chunk_size * 2, (chunk_size + 2) * 2)):
             raise Rejected("Invalid object.chunk or object.chunkSize")
         decoded_chunk = bytes.fromhex(chunk_hex)
         if raw_chunk is not None:
@@ -225,6 +292,10 @@ class ChirpStackFragments:
             previous = frame["parts"][packet_index]
             if previous == part:
                 frame["updated_at"] = now
+                log.debug(
+                    "Duplicate Vega fragment dev_eui=%s setting=%d packet_index=%d",
+                    dev_eui, setting, packet_index,
+                )
                 return None
             if packet_index != 0:
                 del self.pending[key]
@@ -243,6 +314,12 @@ class ChirpStackFragments:
 
         frame["parts"][packet_index] = part
         frame["updated_at"] = now
+        log.info(
+            "Vega fragment received dev_eui=%s device=%s setting=%d reason=%d "
+            "packet_index=%d packet_count=%d chunk_bytes=%d received_parts=%d",
+            dev_eui, device_name, setting, reason, packet_index, packet_count,
+            len(chunk), len(frame["parts"]),
+        )
         if len(frame["parts"]) != packet_count:
             return None
 
@@ -251,6 +328,10 @@ class ChirpStackFragments:
         data = b"".join(part["chunk"] for part in parts)
         if len(data) != total_size:
             raise Rejected("Reassembled chunk length does not match object.totalSize")
+        log.info(
+            "Vega fragments assembled dev_eui=%s setting=%d reason=%d packets=%d total_bytes=%d",
+            dev_eui, setting, reason, packet_count, len(data),
+        )
         digest = hashlib.sha256()
         for part in parts:
             digest.update(len(part["payload"]).to_bytes(4, "big"))
@@ -378,8 +459,7 @@ class JsonSink:
     def __init__(self, root):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        for name in ("decoded", "rejected"):
-            (self.root / name).mkdir(exist_ok=True)
+        (self.root / "decoded").mkdir(exist_ok=True)
         sync_directory(self.root)
 
     def store(self, path, data):
@@ -411,14 +491,17 @@ class JsonSink:
         return True
 
     def reject(self, topic, payload, reason):
-        digest = hashlib.sha256(topic.encode() + b"\0" + payload).hexdigest()
-        path = self.root / "rejected" / f"{digest}.json"
-        self.store(path, {
-            "topic": topic, "reason": str(reason), "payload_size": len(payload),
-            "payload_base64": base64.b64encode(payload[:MAX_PAYLOAD]).decode("ascii"),
-            "truncated": len(payload) > MAX_PAYLOAD,
-        })
-        return "rejected", path
+        truncated = len(payload) > MAX_PAYLOAD
+        log.error(
+            "Rejected MQTT message\n"
+            "topic: %s\n"
+            "reason: %s\n"
+            "payload_bytes: %d\n"
+            "payload_truncated: %s\n"
+            "payload:\n%s",
+            topic, reason, len(payload), truncated, payload_for_log(payload),
+        )
+        return "rejected", None
 
 
 class Transformer:
@@ -430,6 +513,12 @@ class Transformer:
 
     def handle(self, topic, payload, *, retained=False, qos=1):
         try:
+            log.info(
+                "MQTT message received topic=%s qos=%d retained=%s payload_bytes=%d",
+                topic, qos, retained, len(payload),
+            )
+            if log.isEnabledFor(logging.DEBUG):
+                log.debug("MQTT raw payload topic=%s\n%s", topic, payload_for_log(payload))
             if retained or qos != 1:
                 raise Rejected("Expected a non-retained QoS 1 reading")
             received_at = datetime.now(timezone.utc)
@@ -437,8 +526,15 @@ class Transformer:
                 raise Rejected("Payload exceeds 64 KiB")
             event = decode(topic, payload, self.fragments)
             if event is None:
+                log.info("MQTT message pending topic=%s", topic)
                 return "pending", None
             device, poll, event_id = (event[name] for name in ("device_id", "poll_id", "event_id"))
+            log.debug(
+                "Uplink decoded event_id=%s device=%s dev_eui=%s setting=%s poll=%s "
+                "observed_at=%s words=%s",
+                event_id, device, event.get("device_eui"), event.get("setting"), poll,
+                event["observed_at"], event.get("words", event.get("registers")),
+            )
             if "setting" in event and "device_eui" in event:
                 route = self.templates.resolve_setting(
                     device, event["device_eui"], event["setting"], event["observed_at"]
@@ -450,11 +546,19 @@ class Transformer:
             digest = event.get("payload_sha256") or hashlib.sha256(payload).hexdigest()
             path = self.sink.root / "decoded" / f"{key}.json"
             database = self.templates if isinstance(self.templates, PostgresTemplates) else None
+            log.info(
+                "Route resolved device=%s poll=%s setting=%s profile=%s start=%d "
+                "register_count=%d word_order=%s template_version=%d parameters=%d",
+                device, poll, event.get("setting"), route.block_code, route.start,
+                route.count, route.word_order, route.layout_version, len(route.parameters),
+            )
             if self.sink.check_replay(path, digest):
+                log.info("Duplicate event event_id=%s device=%s poll=%s", event_id, device, poll)
                 return "duplicate", path
 
             raw = (event["registers"] if "registers" in event else
                    {str(route.start + index): word for index, word in enumerate(event["words"])})
+            log.debug("Register block event_id=%s registers=%s", event_id, raw)
             expected = {str(route.start + offset) for offset in range(route.count)}
             if raw.keys() != expected:
                 raise Rejected(f"Register block mismatch: missing={sorted(expected - raw.keys())}, "
@@ -479,6 +583,10 @@ class Transformer:
             if database:
                 result = database.record(result, route, received_at)
             self.sink.store(path, result)
+            log.info(
+                "Event decoded event_id=%s device=%s poll=%s measurements=%s values=%s output=%s",
+                event_id, device, poll, len(measurements), readings, path,
+            )
             # Also handles a simultaneous write of the same event from another worker.
             self.sink.check_replay(path, digest)
             return "decoded", path
