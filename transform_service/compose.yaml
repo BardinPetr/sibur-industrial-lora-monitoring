@@ -1,6 +1,10 @@
 services:
   mqtt:
     image: eclipse-mosquitto:2.0
+    # Демо-брокер только для самодостаточного демо transform'а:
+    #   docker compose --profile demo up
+    # На стенде используется брокер эмулятора (mosquitto, сеть sibur-stand).
+    profiles: [demo]
     volumes:
       - ./deploy/mosquitto-demo.conf:/mosquitto/config/mosquitto.conf:ro
       - broker_data:/mosquitto/data
@@ -23,14 +27,16 @@ services:
 
   worker:
     build: .
-    depends_on: [mqtt]
     environment:
-      MQTT_HOST: mqtt
+      MQTT_HOST: ${MQTT_HOST:-mqtt}
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-sibur-transform-v1}
       TEMPLATE_BACKEND: ${TEMPLATE_BACKEND:-fixture}
-      DATABASE_URL: postgresql://demo:local_demo_only@db:5432/templates
+      DATABASE_URL: ${DATABASE_URL:-postgresql://demo:local_demo_only@db:5432/templates}
       OUTPUT_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
+    networks:
+      - default
+      - stand
     volumes:
       - decoded_data:/data
     restart: on-failure
@@ -52,3 +58,8 @@ volumes:
   broker_data:
   db_data:
   decoded_data:
+
+networks:
+  stand:
+    external: true
+    name: sibur-stand

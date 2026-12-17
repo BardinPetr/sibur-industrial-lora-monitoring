@@ -57,11 +57,9 @@ services:
   mosquitto:
     image: eclipse-mosquitto:2
     restart: unless-stopped
-    depends_on:
-      pki:
-        condition: service_completed_successfully
+    depends_on: []
     ports:
-      - "127.0.0.1:1883:1883"
+      - "0.0.0.0:1883:1883"
       - "8883:8883"
     volumes:
       - ./configuration/mosquitto/config/:/mosquitto/config/
@@ -73,8 +71,6 @@ services:
     command: -c /etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml
     restart: unless-stopped
     depends_on:
-      pki:
-        condition: service_completed_successfully
       mosquitto:
         condition: service_started
     ports:
