@@ -321,6 +321,57 @@ def _ensure_location(conn, code, name, kind, parent_id):
     ).fetchone()[0]
 
 
+def _load_or_create_parameter(conn, field):
+    """Переиспользуем существующий параметр с теми же ключами — иначе
+    повторяющиеся регистры разных settings плодят одинаковые строки."""
+    unit_id = None
+    if field.unit:
+        unit_id = conn.execute(
+            "INSERT INTO telemetry.unit (code, name) VALUES (%s, %s)"
+            " ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+            (field.unit, field.unit),
+        ).fetchone()[0]
+    existing = conn.execute(
+        """
+        SELECT id FROM telemetry.parameter
+        WHERE code = %s AND version = 1
+          AND raw_data_type = %s::telemetry.raw_kind
+          AND multiplier = %s
+          AND COALESCE(unit_id, 0) = COALESCE(%s, 0)
+          AND transform_config->>'output_key' = %s
+          AND transform_config->>'source' = %s
+        ORDER BY id LIMIT 1
+        """,
+        (field.output_key, field.raw_data_type, field.multiplier,
+         unit_id, field.output_key, field.source),
+    ).fetchone()
+    if existing:
+        return existing[0]
+    config = {
+        "source": field.source,
+        "library_version": 1,
+        "template_code": field.output_key,
+        "output_key": field.output_key,
+    }
+    return conn.execute(
+        """
+        INSERT INTO telemetry.parameter (
+            parent_id, version, code, name, data_type, unit_id, multiplier,
+            raw_data_type, transform_config
+        )
+        VALUES (
+            NULL, 1, %s, %s, %s::telemetry.data_kind, %s, %s,
+            %s::telemetry.raw_kind, %s
+        )
+        RETURNING id
+        """,
+        (
+            field.output_key, field.name, field.data_type, unit_id,
+            field.multiplier, field.raw_data_type, Jsonb(config),
+        ),
+    ).fetchone()[0]
+
+
 def _load_or_create_setting(conn, spec, setting, root_id):
     template_code = f"map_{spec.code}_{spec.sha256}_setting_{setting.number}"
     asset_code = f"MAP_{spec.code.upper()}_{setting.asset_code}"
@@ -347,40 +398,7 @@ def _load_or_create_setting(conn, spec, setting, root_id):
             (template_code, f"{spec.name}: setting {setting.number}"),
         ).fetchone()[0]
         for slot_number, field in enumerate(setting.fields):
-            unit_id = None
-            if field.unit:
-                unit_id = conn.execute(
-                    """
-                    INSERT INTO telemetry.unit (code, name)
-                    VALUES (%s, %s)
-                    ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name
-                    RETURNING id
-                    """,
-                    (field.unit, field.unit),
-                ).fetchone()[0]
-            config = {
-                "source": field.source,
-                "library_version": 1,
-                "template_code": field.output_key,
-                "output_key": field.output_key,
-            }
-            parameter_id = conn.execute(
-                """
-                INSERT INTO telemetry.parameter (
-                    parent_id, version, code, name, data_type, unit_id, multiplier,
-                    raw_data_type, transform_config
-                )
-                VALUES (
-                    NULL, 1, %s, %s, %s::telemetry.data_kind, %s, %s,
-                    %s::telemetry.raw_kind, %s
-                )
-                RETURNING id
-                """,
-                (
-                    field.output_key, field.name, field.data_type, unit_id,
-                    field.multiplier, field.raw_data_type, Jsonb(config),
-                ),
-            ).fetchone()[0]
+            parameter_id = _load_or_create_parameter(conn, field)
             conn.execute(
                 """
                 INSERT INTO telemetry.slot (template_id, parameter_id, slot_number, modbus_offset)

@@ -24,6 +24,7 @@ from sibur_chirpstack.config import Settings
 
 import db as dbm
 import live
+import structure as st
 from map_import import MAX_MAP_SIZE, MapImportError, import_device_map
 
 # ---------- клиент ChirpStack (лениво, пересоздаём при смене ключа) ----------
@@ -293,6 +294,135 @@ async def ws_live(ws: WebSocket):
                 await ws.send_json({"kind": "events", "events": evs})
     except WebSocketDisconnect:
         return
+
+
+
+
+# ---------- структура, шаблоны, параметры (настройка карт из интерфейса) ----------
+def _st(fn, *args):
+    try:
+        return fn(dbm.DATABASE_URL, *args)
+    except st.StructureError as e:
+        raise HTTPException(400, str(e))
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(400, "Конфликт уникальности: такая запись уже есть")
+    except psycopg.Error as e:
+        raise HTTPException(503, f"БД недоступна: {e}")
+
+
+class LocationIn(BaseModel):
+    parent_id: Optional[int] = None
+    code: str
+    name: str
+    type: str
+
+
+class RenameIn(BaseModel):
+    name: str
+
+
+class ParameterIn(BaseModel):
+    code: str
+    name: str
+    raw_data_type: str
+    multiplier: float = 1.0
+    unit_code: Optional[str] = None
+    output_key: str
+
+
+class SlotIn(BaseModel):
+    parameter_id: int
+    modbus_offset: int
+
+
+class TemplateIn(BaseModel):
+    code: str
+    name: str
+    slots: list[SlotIn]
+
+
+class AssignIn(BaseModel):
+    location_id: int
+    template_id: int
+    base_address: int
+
+
+class BindIn(BaseModel):
+    device_eui: str
+    device_name: str
+    setting_number: int
+    instance_id: int
+    word_order: str = "high_first"
+
+
+@app.get("/api/structure")
+def structure_get():
+    return _st(st.structure_tree)
+
+
+@app.post("/api/structure")
+def structure_add(body: LocationIn):
+    return _st(st.create_location, body.parent_id, body.code, body.name, body.type)
+
+
+@app.patch("/api/structure/{location_id}")
+def structure_rename(location_id: int, body: RenameIn):
+    return _st(st.rename_location, location_id, body.name)
+
+
+@app.delete("/api/structure/{location_id}")
+def structure_delete(location_id: int):
+    return _st(st.delete_location, location_id)
+
+
+@app.get("/api/templates")
+def templates_get():
+    return _st(st.templates_list)
+
+
+@app.post("/api/templates")
+def templates_add(body: TemplateIn):
+    return _st(st.create_template, body.code, body.name,
+               [slot.model_dump() for slot in body.slots])
+
+
+@app.delete("/api/templates/{template_id}")
+def templates_delete(template_id: int):
+    return _st(st.delete_template, template_id)
+
+
+@app.get("/api/parameters")
+def parameters_get():
+    return _st(st.parameters_list)
+
+
+@app.post("/api/parameters")
+def parameters_add(body: ParameterIn):
+    return _st(st.create_parameter, body.code, body.name, body.raw_data_type,
+               body.multiplier, body.unit_code, body.output_key)
+
+
+@app.post("/api/assignments")
+def assignments_add(body: AssignIn):
+    return _st(st.assign_template, body.location_id, body.template_id, body.base_address)
+
+
+@app.delete("/api/assignments/{instance_id}")
+def assignments_delete(instance_id: int):
+    return _st(st.unassign_template, instance_id)
+
+
+@app.post("/api/bindings")
+def bindings_add(body: BindIn):
+    eui = norm_hex(body.device_eui, 16, "DevEUI")
+    return _st(st.bind_device, eui, body.device_name, body.setting_number,
+               body.instance_id, body.word_order)
+
+
+@app.delete("/api/bindings/{dev_eui}/{setting_number}")
+def bindings_delete(dev_eui: str, setting_number: int):
+    eui = norm_hex(dev_eui, 16, "DevEUI")
+    return _st(st.unbind_device, eui, setting_number)
 
 
 # ---------- статика фронтенда (в конце, чтобы не пережать /api) ----------

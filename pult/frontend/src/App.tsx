@@ -3,16 +3,22 @@ import { api, Health } from './api'
 import Gateways from './pages/Gateways'
 import Devices from './pages/Devices'
 import Data from './pages/Data'
+import Structure from './pages/Structure'
+import Templates from './pages/Templates'
+import Parameters from './pages/Parameters'
 
-type Tab = 'gateways' | 'devices' | 'data'
+type Tab = 'structure' | 'templates' | 'parameters' | 'gateways' | 'devices' | 'data'
 const TABS: [Tab, string][] = [
+  ['structure', 'Структура'],
+  ['templates', 'Шаблоны'],
+  ['parameters', 'Параметры'],
   ['gateways', 'Шлюзы'],
   ['devices', 'Устройства'],
   ['data', 'Данные'],
 ]
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('devices')
+  const [tab, setTab] = useState<Tab>('structure')
   const [health, setHealth] = useState<Health | null>(null)
 
   useEffect(() => {
@@ -48,6 +54,9 @@ export default function App() {
         </div>
       )}
 
+      {tab === 'structure' && <Structure />}
+      {tab === 'templates' && <Templates />}
+      {tab === 'parameters' && <Parameters />}
       {tab === 'gateways' && <Gateways />}
       {tab === 'devices' && <Devices />}
       {tab === 'data' && <Data />}

@@ -37,7 +37,7 @@ export type EventRow = {
   text: string
 }
 
-export type Mutation = { ok: boolean; created: boolean; message: string }
+export type Mutation = { ok: boolean; created?: boolean; message: string }
 export type MapImport = {
   ok: boolean
   message: string
@@ -45,6 +45,73 @@ export type MapImport = {
   settings: number
   parameters: number
   already_imported: boolean
+}
+
+// ---------- структура предприятия ----------
+export type StructureSetting = {
+  id: number
+  device_eui: string | null
+  device_name: string
+  setting_number: number
+  register_count: number
+  poll_id: string
+  valid_from: string
+}
+
+export type StructureInstance = {
+  id: number
+  template_id: number
+  template_code: string
+  template_name: string
+  base_address: number
+  valid_from: string
+  settings: StructureSetting[]
+}
+
+export type StructureNode = {
+  id: number
+  parent_id: number | null
+  code: string
+  name: string
+  type: string
+  children: StructureNode[]
+  instances: StructureInstance[]
+}
+
+// ---------- шаблоны и параметры ----------
+export type TemplateSlot = {
+  slot_number: number
+  parameter_id: number
+  parameter_code: string
+  parameter_name: string
+  modbus_offset: number
+  raw_data_type: string
+  multiplier: number
+  unit: string | null
+  output_key: string
+}
+
+export type Template = {
+  id: number
+  parent_id: number | null
+  version: number
+  code: string
+  name: string
+  created_at: string
+  slots: TemplateSlot[]
+  words: number
+}
+
+export type Parameter = {
+  id: number
+  code: string
+  name: string
+  version: number
+  raw_data_type: string
+  data_type: string
+  multiplier: number
+  unit: string | null
+  output_key: string
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -82,6 +149,27 @@ export const api = {
     return req<MapImport>('/api/device-maps/import', { method: 'POST', body: form })
   },
   measurements: (limit = 100) => req<Measurement[]>(`/api/measurements?limit=${limit}`),
+  structure: () => req<StructureNode[]>('/api/structure'),
+  addLocation: (parent_id: number | null, code: string, name: string, type: string) =>
+    req<StructureNode>('/api/structure', post('/api/structure', { parent_id, code, name, type })),
+  renameLocation: (id: number, name: string) =>
+    req<StructureNode>(`/api/structure/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) }),
+  delLocation: (id: number) => req<Mutation>(`/api/structure/${id}`, { method: 'DELETE' }),
+  templates: () => req<Template[]>('/api/templates'),
+  addTemplate: (code: string, name: string, slots: { parameter_id: number; modbus_offset: number }[]) =>
+    req<Template>('/api/templates', post('/api/templates', { code, name, slots })),
+  delTemplate: (id: number) => req<Mutation>(`/api/templates/${id}`, { method: 'DELETE' }),
+  parameters: () => req<Parameter[]>('/api/parameters'),
+  addParameter: (code: string, name: string, raw_data_type: string, multiplier: number, unit_code: string | null, output_key: string) =>
+    req<Parameter>('/api/parameters', post('/api/parameters', { code, name, raw_data_type, multiplier, unit_code, output_key })),
+  assignTemplate: (location_id: number, template_id: number, base_address: number) =>
+    req<Mutation & { instance_id: number }>('/api/assignments', post('/api/assignments', { location_id, template_id, base_address })),
+  unassignTemplate: (instance_id: number) =>
+    req<Mutation>(`/api/assignments/${instance_id}`, { method: 'DELETE' }),
+  bindSetting: (device_eui: string, device_name: string, setting_number: number, instance_id: number, word_order = 'high_first') =>
+    req<Mutation>('/api/bindings', post('/api/bindings', { device_eui, device_name, setting_number, instance_id, word_order })),
+  unbindSetting: (dev_eui: string, setting_number: number) =>
+    req<Mutation>(`/api/bindings/${dev_eui}/${setting_number}`, { method: 'DELETE' }),
 }
 
 /** «70:b3:d5:…» / «70B3D5…» → «70b3d5…» без разделителей */
