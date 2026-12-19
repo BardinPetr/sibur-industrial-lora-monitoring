@@ -93,6 +93,7 @@ services:
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-sibur-transform-v1}
       TEMPLATE_BACKEND: ${TEMPLATE_BACKEND:-fixture}
       DATABASE_URL: ${DATABASE_URL:-postgresql://demo:local_demo_only@db:5432/templates}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       OUTPUT_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
     volumes:
@@ -123,6 +124,7 @@ services:
         condition: service_started
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SCADA_MQTT_HOST: ${SCADA_MQTT_HOST:-157.22.196.227}
       SCADA_MQTT_PORT: ${SCADA_MQTT_PORT:-13303}
       SCADA_MQTT_USERNAME: ${SCADA_MQTT_USERNAME:-}
@@ -156,6 +158,7 @@ services:
         condition: service_started
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       VERTICA_KAFKA_BOOTSTRAP: ${VERTICA_KAFKA_BOOTSTRAP:-157.22.196.227:13301}
       VERTICA_KAFKA_TOPIC: ${VERTICA_KAFKA_TOPIC:-measurements}
       VERTICA_PUBLISH_INTERVAL: ${VERTICA_PUBLISH_INTERVAL:-5}
@@ -207,6 +210,7 @@ services:
       - CHIRPSTACK_API=${CHIRPSTACK_API:-chirpstack:8080}
       - MQTT_HOST=${MQTT_HOST:-mosquitto}
       - DATABASE_URL=${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - CHIRPSTACK_TOKEN=${CHIRPSTACK_TOKEN:-}
     volumes:
       - ./emulator/research/api_token.txt:/app/research/api_token.txt:ro

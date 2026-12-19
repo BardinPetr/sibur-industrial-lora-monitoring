@@ -10,6 +10,7 @@ from pathlib import Path
 import paho.mqtt.client as mqtt
 
 from .core import TOPIC_PREFIX
+from . import pipeline_stats
 from .fixtures import get_modbus_data
 
 log = logging.getLogger(__name__)
@@ -88,6 +89,17 @@ def consume(transformer):
             else:
                 output = "console"
             log.info("%s topic=%s output=%s", result, message.topic, output)
+            pipeline_stats.incr("received")
+            if result == "decoded":
+                pipeline_stats.incr("decoded")
+            elif result == "pending":
+                pipeline_stats.incr("pending")
+            elif result == "duplicate":
+                pipeline_stats.incr("duplicate")
+            else:
+                pipeline_stats.incr("rejected")
+                pipeline_stats.error(message.topic, result)
+            pipeline_stats.heartbeat("worker")
         except Exception as error:
             # Leave transient failures unacknowledged for the durable session.
             log.exception("Processing failed before ACK")

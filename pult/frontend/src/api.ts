@@ -38,6 +38,11 @@ export type EventRow = {
 }
 
 export type Mutation = { ok: boolean; created?: boolean; message: string }
+export type PipelineStats = {
+  counters: Record<string, number>
+  heartbeat: Record<string, number | null>
+  errors: { at: number; topic: string; reason: string }[]
+}
 export type MapImport = {
   ok: boolean
   message: string
@@ -160,6 +165,7 @@ export const api = {
     req<Template>('/api/templates', post('/api/templates', { code, name, slots })),
   delTemplate: (id: number) => req<Mutation>(`/api/templates/${id}`, { method: 'DELETE' }),
   parameters: () => req<Parameter[]>('/api/parameters'),
+  pipeline: () => req<PipelineStats>('/api/pipeline/stats'),
   addParameter: (code: string, name: string, raw_data_type: string, multiplier: number, unit_code: string | null, output_key: string) =>
     req<Parameter>('/api/parameters', post('/api/parameters', { code, name, raw_data_type, multiplier, unit_code, output_key })),
   assignTemplate: (location_id: number, template_id: number, base_address: number) =>

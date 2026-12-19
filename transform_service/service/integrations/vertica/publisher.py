@@ -9,6 +9,7 @@ import time
 from confluent_kafka import Producer
 
 from .repository import VerticaRepository
+from ... import pipeline_stats
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,8 @@ def run():
                     log.warning("Kafka did not confirm %d of %d rows", remaining, len(rows))
                 else:
                     log.info("Kafka %s confirmed %d measurements", topic, len(rows))
+                pipeline_stats.incr("vertica_published", len(rows))
+                pipeline_stats.heartbeat("vertica")
             except Exception:
                 log.exception("Vertica publishing cycle failed; will retry")
             stopping.wait(interval)

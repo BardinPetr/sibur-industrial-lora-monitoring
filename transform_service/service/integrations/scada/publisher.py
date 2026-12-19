@@ -9,6 +9,7 @@ import time
 import paho.mqtt.client as mqtt
 
 from .repository import ScadaRepository
+from ... import pipeline_stats
 from .serializer import serialize, topic_for
 
 log = logging.getLogger(__name__)
@@ -83,7 +84,10 @@ def run():
         log.info("Connected to SCADA MQTT broker %s:%s", host, port)
         while not stopping.is_set():
             try:
-                publish(client, repository.get_latest_by_cabinet(time.monotonic()), topic_template, qos, retain)
+                cabinets = repository.get_latest_by_cabinet(time.monotonic())
+                publish(client, cabinets, topic_template, qos, retain)
+                pipeline_stats.incr("scada_published", sum(len(v) for v in cabinets.values()))
+                pipeline_stats.heartbeat("scada")
             except Exception:
                 log.exception("SCADA publishing cycle failed; will retry")
             stopping.wait(interval)

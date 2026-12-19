@@ -6,12 +6,14 @@ import Data from './pages/Data'
 import Structure from './pages/Structure'
 import Templates from './pages/Templates'
 import Parameters from './pages/Parameters'
+import Pipeline from './pages/Pipeline'
 
-type Tab = 'structure' | 'templates' | 'parameters' | 'gateways' | 'devices' | 'data'
+type Tab = 'structure' | 'templates' | 'parameters' | 'pipeline' | 'gateways' | 'devices' | 'data'
 const TABS: [Tab, string][] = [
   ['structure', 'Структура'],
   ['templates', 'Шаблоны'],
   ['parameters', 'Параметры'],
+  ['pipeline', 'Поток данных'],
   ['gateways', 'Шлюзы'],
   ['devices', 'Устройства'],
   ['data', 'Данные'],
@@ -57,6 +59,7 @@ export default function App() {
       {tab === 'structure' && <Structure />}
       {tab === 'templates' && <Templates />}
       {tab === 'parameters' && <Parameters />}
+      {tab === 'pipeline' && <Pipeline />}
       {tab === 'gateways' && <Gateways />}
       {tab === 'devices' && <Devices />}
       {tab === 'data' && <Data />}

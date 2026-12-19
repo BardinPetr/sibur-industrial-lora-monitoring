@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import time
@@ -101,6 +102,41 @@ def health():
     except Exception as e:  # noqa: BLE001
         h["db_error"] = str(e)
     return h
+
+
+# ---------- конвейер данных (счётчики этапов из Redis) ----------
+PIPELINE_COUNTERS = ("received", "decoded", "rejected", "pending", "duplicate",
+                     "scada_published", "vertica_published")
+PIPELINE_STAGES = ("worker", "scada", "vertica")
+
+
+def _error_row(raw: bytes):
+    try:
+        return json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return {"at": 0, "topic": "?", "reason": raw.decode(errors="replace")[:200]}
+
+
+@app.get("/api/pipeline/stats")
+def pipeline_stats():
+    """Счётчики этапов конвейера: received → decoded → telemetry → SCADA/Vertica."""
+    import redis  # локальный импорт: пульт работает и без Redis
+
+    try:
+        r = redis.Redis.from_url(
+            os.getenv("REDIS_URL", "redis://redis:6379/0"),
+            socket_connect_timeout=2, socket_timeout=2,
+        )
+        counters = {k: int(r.get(f"pipeline:{k}") or 0) for k in PIPELINE_COUNTERS}
+        now = int(time.time())
+        heartbeat = {}
+        for stage in PIPELINE_STAGES:
+            raw = r.get(f"pipeline:hb:{stage}")
+            heartbeat[stage] = now - int(raw) if raw else None
+        errors = [_error_row(e) for e in reversed(r.lrange("pipeline:errors", 0, 24))]
+        return {"counters": counters, "heartbeat": heartbeat, "errors": errors}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(503, f"Redis недоступен: {e}")
 
 
 # ---------- шлюзы ----------
