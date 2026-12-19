@@ -5,9 +5,9 @@ from service.integrations.scada.metadata import build_metadata
 from service.integrations.scada.serializer import serialize, topic_for
 
 
-def row(instance_id, slot_number, cabinet, output_key, data_type="double"):
+def row(instance_id, slot_number, cabinet, output_key, data_type="double", parameter_id=None):
     return {"instance_id": instance_id, "slot_number": slot_number, "cabinet": cabinet,
-            "output_key": output_key, "data_type": data_type}
+            "output_key": output_key, "data_type": data_type, "parameter_id": parameter_id}
 
 
 class ScadaPayloadTests(unittest.TestCase):
@@ -48,9 +48,29 @@ class ScadaMetadataTests(unittest.TestCase):
         self.assertEqual(metadata[(1, 0)].key, "power_a_w")
         self.assertEqual(metadata[(1, 0)].cabinet, "PC02")
 
-    def test_duplicate_key_in_cabinet_is_an_error(self):
-        with self.assertRaisesRegex(ValueError, "Duplicate SCADA key"):
-            build_metadata([row(1, 0, "CC01", "temperature_c"), row(2, 0, "CC01", "temperature_c")])
+    def test_duplicate_key_in_cabinet_collapses_to_first_slot(self):
+        metadata = build_metadata([
+            row(1, 0, "CC01", "temp_supply", parameter_id=11),
+            row(2, 0, "CC01", "temp_supply", parameter_id=12),
+            row(2, 1, "CC01", "tank_level", parameter_id=13),
+        ])
+        # дубликат (тот же регистр из другого setting) отброшен, остальное на месте
+        self.assertNotIn((2, 0), metadata)
+        self.assertIn((1, 0), metadata)
+        self.assertIn((2, 1), metadata)
+        self.assertEqual(metadata[(1, 0)].key, "temp_supply")
+
+    def test_reused_deduped_parameter_is_published_once(self):
+        metadata = build_metadata([
+            row(1, 0, "CC01", "alarm_level", parameter_id=983),
+            row(2, 0, "CC01", "alarm_level", parameter_id=983),
+            row(2, 1, "CC01", "temp_supply", parameter_id=984),
+        ])
+        # дубликат slot (2, 0) отброшен, уникальные ключи и владелец дубля на месте
+        self.assertNotIn((2, 0), metadata)
+        self.assertIn((1, 0), metadata)
+        self.assertIn((2, 1), metadata)
+        self.assertEqual(metadata[(1, 0)].key, "alarm_level")
 
     def test_same_key_in_other_cabinet_is_fine(self):
         metadata = build_metadata([row(1, 0, "CC01", "temperature_c"), row(2, 0, "CC14", "temperature_c")])

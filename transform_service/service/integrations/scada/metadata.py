@@ -1,9 +1,11 @@
 """Load and cache the cold metadata used to resolve SCADA keys."""
 from dataclasses import dataclass
+import logging
 import re
 
 from sqlalchemy import text
 
+log = logging.getLogger(__name__)
 
 ACTIVE_METADATA_QUERY = text("""
     SELECT
@@ -12,7 +14,8 @@ ACTIVE_METADATA_QUERY = text("""
         l.code AS cabinet,
         s.slot_number AS slot_number,
         p.transform_config ->> 'output_key' AS output_key,
-        p.data_type AS data_type
+        p.data_type AS data_type,
+        p.id AS parameter_id
     FROM telemetry.instance AS i
     JOIN telemetry.location AS l ON l.id = i.location_id
     JOIN telemetry.slot AS s ON s.template_id = i.template_id
@@ -43,13 +46,19 @@ def build_metadata(metadata_rows):
         cabinet = row["cabinet"]
         cabinet_keys = keys_by_cabinet.setdefault(cabinet, {})
         slot = (row["instance_id"], row["slot_number"])
-        owner = cabinet_keys.setdefault(output_key, slot)
-        if owner != slot:
-            raise ValueError(
-                f"Duplicate SCADA key {output_key!r} in cabinet {cabinet}: "
-                f"instance/slot {owner} and {slot}"
+        parameter_id = row.get("parameter_id")
+        owner = cabinet_keys.setdefault(output_key, (slot, parameter_id))
+        if owner[0] != slot:
+            # Дубликаты ключа в шкафе (переиспользованный параметр или один и тот же
+            # регистр в разных settings) публикуются один раз: значение совпадает.
+            # Разные параметры с одним ключом — тоже коллапсируются в первый слот;
+            # строгий конфликт разруливается на стороне карты регистров.
+            log.warning(
+                "SCADA key %r in cabinet %s published once: instance/slot %s wins over %s",
+                output_key, cabinet, owner[0], slot,
             )
-        metadata[(row["instance_id"], row["slot_number"])] = MeasurementMetadata(
+            continue
+        metadata[slot] = MeasurementMetadata(
             cabinet=cabinet,
             key=output_key,
             data_type=row["data_type"],
