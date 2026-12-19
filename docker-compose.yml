@@ -146,6 +146,31 @@ services:
     read_only: true
     tmpfs: [/tmp]
 
+  # Отправка измерений в Vertica предприятия через Kafka (топик measurements).
+  vertica-publisher:
+    build: ./transform_service
+    profiles: [vertica]
+    command: ["python", "-m", "service", "publish-vertica"]
+    depends_on:
+      postgres:
+        condition: service_started
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
+      VERTICA_KAFKA_BOOTSTRAP: ${VERTICA_KAFKA_BOOTSTRAP:-157.22.196.227:13301}
+      VERTICA_KAFKA_TOPIC: ${VERTICA_KAFKA_TOPIC:-measurements}
+      VERTICA_PUBLISH_INTERVAL: ${VERTICA_PUBLISH_INTERVAL:-5}
+      VERTICA_METADATA_REFRESH_INTERVAL: ${VERTICA_METADATA_REFRESH_INTERVAL:-60}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    restart: unless-stopped
+    stop_grace_period: 20s
+    init: true
+    mem_limit: 256m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+
   # Демо-брокер и демо-БД transform'а — самодостаточное демо без эмулятора
   # (docker compose --profile transform-demo up). На стенде не используются.
   mqtt:

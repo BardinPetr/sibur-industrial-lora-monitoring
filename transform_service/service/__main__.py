@@ -7,13 +7,14 @@ from .core import JsonSink, Transformer
 from .mqtt_io import consume, publish_demo
 from .templates import FixtureTemplates, PostgresTemplates, seed_demo
 from .integrations.scada.publisher import main as publish_scada
+from .integrations.vertica.publisher import main as publish_vertica
 
 
 def main():
     parser = argparse.ArgumentParser(description="Modbus register transformation service")
     parser.add_argument(
         "command",
-        choices=["consume", "publish-demo", "seed-demo", "publish-scada"],
+        choices=["consume", "publish-demo", "seed-demo", "publish-scada", "publish-vertica"],
     )
     args = parser.parse_args()
     level_name = os.getenv("LOG_LEVEL", "DEBUG").upper()
@@ -33,6 +34,8 @@ def main():
         publish_demo()
     elif args.command == "publish-scada":
         publish_scada()
+    elif args.command == "publish-vertica":
+        publish_vertica()
     else:
         backend = os.getenv("TEMPLATE_BACKEND", "fixture")
         if backend == "fixture":
