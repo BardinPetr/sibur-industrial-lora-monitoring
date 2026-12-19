@@ -59,9 +59,14 @@ for gw in "$@"; do
 done
 rm -f client.ext
 
-# Имена без ID — для моста в docker-compose (дефолтная БС).
-cp "gw-$DEFAULT_GW.crt" gw.crt
-cp "gw-$DEFAULT_GW.key" gw.key
+# Имена без ID — для моста/шлюза по умолчанию в docker-compose.
+# При выпуске сертификатов для СТОРОННИХ БС (аргументы) дефолтный алиас не трогаем.
+case " $* " in
+  *" $DEFAULT_GW "*)
+    cp "gw-$DEFAULT_GW.crt" gw.crt
+    cp "gw-$DEFAULT_GW.key" gw.key
+    ;;
+esac
 
 # mosquitto (uid 1883) и gateway-bridge (nobody) читают ключи
 chmod 644 ./*.key ./*.crt 2>/dev/null || true
