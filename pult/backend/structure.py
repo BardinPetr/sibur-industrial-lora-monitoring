@@ -8,29 +8,19 @@
 """
 from __future__ import annotations
 
-import math
 import re
 
 import psycopg
-from psycopg.types.json import Jsonb
 
 from map_import import _field_source
+from modbus_layout import check_block, register_width as _width, StructureError
 
 LOCATION_TYPES = ("enterprise", "plant", "workshop", "room", "cabinet")
-RAW_TYPES = ("int16", "uint16", "uint32")
 WORD_ORDER = ("high_first", "low_first")
 CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,79}$")
 OBJECT_CODE_RE = re.compile(r"^[A-Za-z0-9_\-]{1,80}$")
 OUTPUT_KEY_RE = re.compile(r"^[A-Za-z0-9_]{1,80}$")
 HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
-
-
-class StructureError(ValueError):
-    """Ошибочная конфигурация: текст показываем оператору как есть."""
-
-
-def _width(raw_data_type: str) -> int:
-    return 2 if raw_data_type == "uint32" else 1
 
 
 def _check_code(value: str, what: str) -> str:
@@ -68,32 +58,35 @@ def _rows(cur) -> list[dict]:
 
 def structure_tree(dsn: str) -> list[dict]:
     with psycopg.connect(dsn, connect_timeout=3) as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         locations = _rows(conn.execute(
             "SELECT id, parent_id, code, name, type::text AS type"
             " FROM telemetry.location ORDER BY code"
         ))
         instances = _rows(conn.execute(
             "SELECT i.id, i.location_id, i.template_id, i.modbus_base_address AS base_address,"
-            " i.valid_from, t.code AS template_code, t.name AS template_name"
+            " CASE WHEN isfinite(i.valid_from) THEN i.valid_from END AS valid_from,"
+            " t.code AS template_code, t.name AS template_name, t.version AS template_version"
             " FROM telemetry.instance i JOIN telemetry.template t ON t.id = i.template_id"
             " WHERE i.valid_to IS NULL ORDER BY i.id"
         ))
         settings = _rows(conn.execute(
             "SELECT id, instance_id, device_eui, device_name, setting_number,"
-            " register_count, poll_id, valid_from"
+            " register_count, poll_id, word_order,"
+            " CASE WHEN isfinite(valid_from) THEN valid_from END AS valid_from"
             " FROM telemetry.device_setting WHERE valid_to IS NULL ORDER BY id"
         ))
     by_id = {loc["id"]: loc for loc in locations}
+    instance_by_id = {i["id"]: i for i in instances}
+    for loc in locations:
+        loc["instances"] = []
+        loc["children"] = []
     for inst in instances:
         inst["settings"] = []
+        by_id[inst["location_id"]]["instances"].append(inst)
     for st in settings:
-        for inst in instances:
-            if inst["id"] == st["instance_id"]:
-                inst["settings"].append(st)
-                break
-    for loc in locations:
-        loc["instances"] = [i for i in instances if i["location_id"] == loc["id"]]
-        loc["children"] = []
+        if st["instance_id"] in instance_by_id:
+            instance_by_id[st["instance_id"]]["settings"].append(st)
     roots = []
     for loc in sorted(locations, key=lambda item: item["code"]):
         parent = by_id.get(loc["parent_id"]) if loc["parent_id"] else None
@@ -101,47 +94,67 @@ def structure_tree(dsn: str) -> list[dict]:
     return roots
 
 
-def templates_list(dsn: str) -> list[dict]:
-    with psycopg.connect(dsn, connect_timeout=3) as conn:
-        templates = _rows(conn.execute(
-            "SELECT id, parent_id, version, code, name, created_at"
-            " FROM telemetry.template ORDER BY code, version DESC"
-        ))
-        slots = _rows(conn.execute(
-            "SELECT s.template_id, s.slot_number, s.modbus_offset,"
-            " p.id AS parameter_id, p.code AS parameter_code, p.name AS parameter_name,"
-            " p.raw_data_type::text AS raw_data_type, p.multiplier,"
-            " u.code AS unit, p.transform_config->>'output_key' AS output_key"
-            " FROM telemetry.slot s"
-            " JOIN telemetry.parameter p ON p.id = s.parameter_id"
-            " LEFT JOIN telemetry.unit u ON u.id = p.unit_id"
-            " ORDER BY s.template_id, s.modbus_offset"
-        ))
-    by_template: dict[int, list[dict]] = {}
-    for slot in slots:
-        by_template.setdefault(slot["template_id"], []).append(slot)
-    result = []
+# И старый импорт, и seed-demo записывают номер бита в исходном коде.
+# Распознаём только штатное чтение одного бита или его инверсию.
+_BIT_RE = re.compile(
+    r"\s*def\s+convert\(words,\s*order\):\s+return\s+(?:not\s+)?"
+    r"read_bit\(words\[0\],\s*([0-9]|1[0-5])\)\s*"
+)
+
+
+def bit_number(source):
+    match = _BIT_RE.fullmatch(source or "")
+    return int(match.group(1)) if match else None
+
+
+def read_templates(conn, ids=None):
+    restriction = "" if ids is None else " WHERE id = ANY(%s)"
+    params = () if ids is None else (list(ids),)
+    templates = _rows(conn.execute(
+        "SELECT id, parent_id, version, code, name, created_at FROM telemetry.template"
+        + restriction + " ORDER BY code, version DESC, id", params
+    ))
+    by_template = {t["id"]: t for t in templates}
     for tpl in templates:
-        tpl_slots = by_template.get(tpl["id"], [])
-        words = max(
-            (s["modbus_offset"] + _width(s["raw_data_type"]) for s in tpl_slots),
-            default=0,
-        )
-        tpl["slots"] = tpl_slots
-        tpl["words"] = words
-        result.append(tpl)
-    return result
+        tpl.update(slots=[], words=0)
+    restriction = "" if ids is None else " WHERE s.template_id = ANY(%s)"
+    slots = _rows(conn.execute(
+        "SELECT s.template_id, s.slot_number, s.modbus_offset,"
+        " p.id AS parameter_id, p.code AS parameter_code, p.name AS parameter_name,"
+        " p.version AS parameter_version, p.data_type::text AS data_type,"
+        " p.raw_data_type::text AS raw_data_type, p.multiplier,"
+        " p.transform_config->>'source' AS source,"
+        " u.code AS unit, p.transform_config->>'output_key' AS output_key"
+        " FROM telemetry.slot s"
+        " JOIN telemetry.parameter p ON p.id = s.parameter_id"
+        " LEFT JOIN telemetry.unit u ON u.id = p.unit_id"
+        + restriction + " ORDER BY s.template_id, s.modbus_offset, s.slot_number", params
+    ))
+    for slot in slots:
+        tpl = by_template[slot["template_id"]]
+        source = slot.pop("source")
+        slot["bit"] = bit_number(source) if slot["raw_data_type"] == "uint16" else None
+        tpl["slots"].append(slot)
+        tpl["words"] = max(tpl["words"], slot["modbus_offset"] + _width(slot["raw_data_type"]))
+    return templates
 
 
-def parameters_list(dsn: str) -> list[dict]:
-    with psycopg.connect(dsn, connect_timeout=3) as conn:
-        return _rows(conn.execute(
-            "SELECT p.id, p.code, p.name, p.version,"
-            " p.raw_data_type::text AS raw_data_type, p.data_type::text AS data_type,"
-            " p.multiplier, u.code AS unit, p.transform_config->>'output_key' AS output_key"
-            " FROM telemetry.parameter p LEFT JOIN telemetry.unit u ON u.id = p.unit_id"
-            " ORDER BY p.code, p.version DESC"
-        ))
+def read_parameters(conn, ids=None):
+    restriction = "" if ids is None else " WHERE p.id = ANY(%s)"
+    params = () if ids is None else (list(ids),)
+    rows = _rows(conn.execute(
+        "SELECT p.id, p.parent_id, p.code, p.name, p.version, p.created_at,"
+        " p.raw_data_type::text AS raw_data_type, p.data_type::text AS data_type,"
+        " p.multiplier, u.code AS unit, p.transform_config->>'output_key' AS output_key,"
+        " p.transform_config->>'source' AS source"
+        " FROM telemetry.parameter p LEFT JOIN telemetry.unit u ON u.id = p.unit_id"
+        + restriction + " ORDER BY p.code, p.version DESC, p.id", params
+    ))
+    for p in rows:
+        bit = p["bit"] = bit_number(p["source"]) if p["raw_data_type"] == "uint16" else None
+        standard = _field_source("bits" if bit is not None else p["raw_data_type"], bit)
+        p["custom"] = p["source"].strip() != standard.strip()
+    return rows
 
 
 # ---------- запись: структура предприятия ----------
@@ -178,6 +191,16 @@ def rename_location(dsn: str, location_id: int, name: str) -> dict:
     if not name:
         raise StructureError("Укажи новое название")
     with psycopg.connect(dsn, connect_timeout=3) as conn:
+        item = conn.execute("SELECT parent_id FROM telemetry.location WHERE id=%s", (location_id,)).fetchone()
+        if not item:
+            raise StructureError("Объект не найден")
+        if item[0] is not None:
+            conn.execute("SELECT id FROM telemetry.location WHERE id=%s FOR UPDATE", item)
+        if conn.execute(
+            "SELECT 1 FROM telemetry.location WHERE parent_id IS NOT DISTINCT FROM %s::integer"
+            " AND lower(name)=lower(%s) AND id<>%s", (item[0], name, location_id)
+        ).fetchone():
+            raise StructureError("В этом разделе уже есть объект с таким названием")
         rows = _rows(conn.execute(
             "UPDATE telemetry.location SET name = %s WHERE id = %s"
             " RETURNING id, parent_id, code, name, type::text AS type",
@@ -199,7 +222,7 @@ def delete_location(dsn: str, location_id: int) -> dict:
             "SELECT EXISTS(SELECT 1 FROM telemetry.instance WHERE location_id = %s)",
             (location_id,),
         ).fetchone()[0]:
-            raise StructureError("У объекта есть назначенные шаблоны — сначала сними их")
+            raise StructureError("У объекта есть назначения или их история. Удаление невозможно")
         row = conn.execute(
             "DELETE FROM telemetry.location WHERE id = %s RETURNING code", (location_id,)
         ).fetchone()
@@ -208,143 +231,15 @@ def delete_location(dsn: str, location_id: int) -> dict:
     return {"ok": True, "message": f"Объект {row[0]} удалён"}
 
 
-# ---------- запись: параметры ----------
-
-def create_parameter(dsn, code, name, raw_data_type, multiplier, unit_code, output_key) -> dict:
-    code = _check_code(code, "Код параметра")
-    name = (name or "").strip()
-    if not name:
-        raise StructureError("Укажи название параметра")
-    if raw_data_type not in RAW_TYPES:
-        raise StructureError(f"Тип регистра: один из {', '.join(RAW_TYPES)}")
-    try:
-        multiplier = float(multiplier)
-    except (TypeError, ValueError):
-        raise StructureError("Множитель должен быть числом") from None
-    if not math.isfinite(multiplier) or multiplier <= 0:
-        raise StructureError("Множитель должен быть конечным и положительным")
-    output_key = _check_output_key(output_key)
-    unit_code = (unit_code or "").strip() or None
-    transform_config = {
-        "source": _field_source(raw_data_type),
-        "library_version": 1,
-        "template_code": output_key,
-        "output_key": output_key,
-    }
-    with psycopg.connect(dsn, connect_timeout=3) as conn:
-        unit_id = None
-        if unit_code:
-            unit_id = conn.execute(
-                "INSERT INTO telemetry.unit (code, name) VALUES (%s, %s)"
-                " ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name RETURNING id",
-                (unit_code, unit_code),
-            ).fetchone()[0]
-        existing = _rows(conn.execute(
-            "SELECT p.id, p.code, p.name, p.version,"
-            " p.raw_data_type::text AS raw_data_type, p.multiplier,"
-            " u.code AS unit, p.transform_config->>'output_key' AS output_key"
-            " FROM telemetry.parameter p LEFT JOIN telemetry.unit u ON u.id = p.unit_id"
-            " WHERE p.code = %s AND p.version = 1"
-            "  AND p.raw_data_type = %s::telemetry.raw_kind AND p.multiplier = %s"
-            "  AND COALESCE(p.unit_id, 0) = COALESCE(%s, 0)"
-            "  AND p.transform_config->>'output_key' = %s"
-            " ORDER BY p.id LIMIT 1",
-            (code, raw_data_type, multiplier, unit_id, output_key),
-        ))
-        if existing:
-            return existing[0]
-        row = conn.execute(
-            "INSERT INTO telemetry.parameter"
-            " (parent_id, version, code, name, data_type, unit_id, multiplier,"
-            "  raw_data_type, transform_config)"
-            " VALUES (NULL, 1, %s, %s, 'double', %s, %s, %s::telemetry.raw_kind, %s)"
-            " RETURNING id",
-            (code, name, unit_id, multiplier, raw_data_type, Jsonb(transform_config)),
-        ).fetchone()
-        parameter_id = row[0]
-    return {
-        "id": parameter_id, "code": code, "name": name, "version": 1,
-        "raw_data_type": raw_data_type, "data_type": "double",
-        "multiplier": multiplier, "unit": unit_code, "output_key": output_key,
-    }
-
-
-# ---------- запись: шаблоны ----------
-
-def create_template(dsn, code, name, slots) -> dict:
-    code = _check_code(code, "Код шаблона")
-    name = (name or "").strip()
-    if not name:
-        raise StructureError("Укажи название шаблона")
-    if not isinstance(slots, list) or not 1 <= len(slots) <= 125:
-        raise StructureError("Шаблон должен содержать от 1 до 125 слотов")
-    normalized = []
-    for index, slot in enumerate(slots):
-        if not isinstance(slot, dict):
-            raise StructureError(f"Слот {index}: ожидается объект")
-        normalized.append({
-            "parameter_id": slot.get("parameter_id"),
-            "modbus_offset": slot.get("modbus_offset"),
-        })
-    for slot in normalized:
-        if type(slot["parameter_id"]) is not int:
-            raise StructureError("Каждому слоту нужен параметр")
-        if type(slot["modbus_offset"]) is not int or not 0 <= slot["modbus_offset"] <= 65535:
-            raise StructureError("Смещение слота — целое 0..65535")
-    with psycopg.connect(dsn, connect_timeout=3) as conn:
-        placeholders = []
-        for slot in normalized:
-            row = conn.execute(
-                "SELECT id, raw_data_type::text AS raw,"
-                " transform_config->>'output_key' AS output_key"
-                " FROM telemetry.parameter WHERE id = %s", (slot["parameter_id"],)
-            ).fetchone()
-            if not row:
-                raise StructureError(f"Параметр {slot['parameter_id']} не найден")
-            if not row[2]:
-                raise StructureError(f"У параметра {row[1]} пустой output_key")
-            placeholders.append({**slot, "raw": row[1], "output_key": row[2]})
-    placeholders.sort(key=lambda slot: slot["modbus_offset"])
-    offsets = [slot["modbus_offset"] for slot in placeholders]
-    if len(set(offsets)) != len(offsets):
-        raise StructureError("Смещения слотов не должны повторяться")
-    keys = [slot["output_key"] for slot in placeholders]
-    if len(set(keys)) != len(keys):
-        dupes = sorted({key for key in keys if keys.count(key) > 1})
-        raise StructureError(f"Дубли output_key в шаблоне: {', '.join(dupes)}")
-    words = max(slot["modbus_offset"] + _width(slot["raw"]) for slot in placeholders)
-    if words > 125:
-        raise StructureError(f"Блок шаблона занимает {words} слов — лимит 125")
-    with psycopg.connect(dsn, connect_timeout=3) as conn:
-        template_id = conn.execute(
-            "INSERT INTO telemetry.template (parent_id, version, code, name)"
-            " VALUES (NULL, 1, %s, %s) RETURNING id",
-            (code, name),
-        ).fetchone()[0]
-        for slot_number, slot in enumerate(placeholders):
-            conn.execute(
-                "INSERT INTO telemetry.slot (template_id, parameter_id, slot_number, modbus_offset)"
-                " VALUES (%s, %s, %s, %s)",
-                (template_id, slot["parameter_id"], slot_number, slot["modbus_offset"]),
-            )
-    return {
-        "id": template_id, "code": code, "name": name, "version": 1,
-        "slots": [
-            {"slot_number": number, "parameter_id": slot["parameter_id"],
-             "modbus_offset": slot["modbus_offset"], "output_key": slot["output_key"]}
-            for number, slot in enumerate(placeholders)
-        ],
-        "words": words,
-    }
-
-
 def delete_template(dsn, template_id) -> dict:
     with psycopg.connect(dsn, connect_timeout=3) as conn:
+        if conn.execute("SELECT 1 FROM telemetry.template WHERE parent_id = %s", (template_id,)).fetchone():
+            raise StructureError("От этой версии выпущены другие версии шаблона")
         if conn.execute(
             "SELECT EXISTS(SELECT 1 FROM telemetry.instance WHERE template_id = %s)",
             (template_id,),
         ).fetchone()[0]:
-            raise StructureError("Шаблон назначен объектам — сначала сними назначения")
+            raise StructureError("Шаблон связан с действующими или историческими назначениями. Удаление невозможно")
         conn.execute("DELETE FROM telemetry.slot WHERE template_id = %s", (template_id,))
         row = conn.execute(
             "DELETE FROM telemetry.template WHERE id = %s RETURNING code", (template_id,)
@@ -356,80 +251,87 @@ def delete_template(dsn, template_id) -> dict:
 
 # ---------- запись: назначение шаблонов на объекты ----------
 
-def assign_template(dsn, location_id, template_id, base_address) -> dict:
-    for value, what in ((location_id, "Объект"), (template_id, "Шаблон")):
-        if type(value) is not int:
-            raise StructureError(f"{what}: нужен id")
-    if type(base_address) is not int or not 0 <= base_address <= 65535:
-        raise StructureError("Базовый адрес — целое 0..65535")
-    with psycopg.connect(dsn, connect_timeout=3) as conn:
-        location = conn.execute(
-            "SELECT code, name FROM telemetry.location WHERE id = %s", (location_id,)
-        ).fetchone()
-        if not location:
-            raise StructureError("Объект не найден")
-        template = conn.execute(
-            "SELECT code, name FROM telemetry.template WHERE id = %s", (template_id,)
-        ).fetchone()
-        if not template:
-            raise StructureError("Шаблон не найден")
-        slots = _rows(conn.execute(
-            "SELECT s.modbus_offset, p.raw_data_type::text AS raw,"
-            " p.transform_config->>'output_key' AS output_key"
-            " FROM telemetry.slot s JOIN telemetry.parameter p ON p.id = s.parameter_id"
-            " WHERE s.template_id = %s ORDER BY s.modbus_offset", (template_id,)
-        ))
-        if not slots:
-            raise StructureError("В шаблоне нет слотов — добавь параметры")
-        words = max(slot["modbus_offset"] + _width(slot["raw"]) for slot in slots)
-        if base_address + words > 65536:
-            raise StructureError(
-                f"Адреса блока выходят за Modbus-пространство: 0x{base_address:X}+{words} слов"
-            )
-        if conn.execute(
-            "SELECT 1 FROM telemetry.instance WHERE location_id = %s AND template_id = %s"
-            " AND modbus_base_address = %s AND valid_to IS NULL",
-            (location_id, template_id, base_address),
-        ).fetchone():
-            raise StructureError("Этот шаблон уже назначен на объект с этим адресом")
-        # SCADA-publisher падает на дублях output_key в одном шкафу — проверяем заранее.
-        candidate = {slot["output_key"] for slot in slots}
-        existing = {
-            row[0] for row in conn.execute(
-                "SELECT DISTINCT p.transform_config->>'output_key'"
-                " FROM telemetry.instance i"
-                " JOIN telemetry.slot s ON s.template_id = i.template_id"
-                " JOIN telemetry.parameter p ON p.id = s.parameter_id"
-                " WHERE i.location_id = %s AND i.valid_to IS NULL AND i.template_id != %s",
-                (location_id, template_id),
-            ).fetchall()
-        }
-        clash = sorted(candidate & existing)
-        if clash:
-            raise StructureError(
-                f"Ключи {', '.join(clash)} уже есть в других шаблонах этого объекта: "
-                "SCADA получит дубли. Переименуй output_key или выбери другой шаблон"
-            )
-        instance_id = conn.execute(
-            "INSERT INTO telemetry.instance"
-            " (location_id, template_id, modbus_base_address, valid_from)"
-            " VALUES (%s, %s, %s, now()) RETURNING id",
-            (location_id, template_id, base_address),
-        ).fetchone()[0]
+def address_spaces(conn, location_ids, *, lock=False):
+    """Шкафы помещения делят общую карту. Плоские старые карты остаются отдельными."""
+    spaces = dict(conn.execute(
+        """
+        SELECT l.id, coalesce(room.id, l.id)
+          FROM telemetry.location l
+          LEFT JOIN telemetry.location room
+            ON room.id=l.parent_id AND room.type='room' AND l.type='cabinet'
+         WHERE l.id=ANY(%s)
+        """, (list(location_ids),)
+    ).fetchall())
+    if lock:
+        conn.execute("SELECT id FROM telemetry.location WHERE id=ANY(%s) ORDER BY id FOR UPDATE",
+                     (list(set(spaces.values())),))
+    return spaces
+
+
+def active_blocks(conn, space_ids, skip=()):
+    """Занятые диапазоны с учётом резервных слов в конце опроса."""
+    blocks = _rows(conn.execute(
+        """
+        SELECT i.id, i.location_id, i.modbus_base_address AS base_address,
+               l.name AS location_name, coalesce(room.id, l.id) AS space_id,
+               GREATEST(MAX(s.modbus_offset + CASE WHEN p.raw_data_type='uint32' THEN 2 ELSE 1 END),
+                        MAX(d.register_count)) AS words,
+               array_agg(DISTINCT p.transform_config->>'output_key') AS keys
+          FROM telemetry.instance i
+          JOIN telemetry.location l ON l.id=i.location_id
+          LEFT JOIN telemetry.location room
+            ON room.id=l.parent_id AND room.type='room' AND l.type='cabinet'
+          JOIN telemetry.slot s ON s.template_id=i.template_id
+          JOIN telemetry.parameter p ON p.id=s.parameter_id
+          LEFT JOIN telemetry.device_setting d ON d.instance_id=i.id AND d.valid_to IS NULL
+         WHERE coalesce(room.id, l.id)=ANY(%s) AND i.valid_to IS NULL AND NOT (i.id=ANY(%s))
+         GROUP BY i.id, l.id, room.id
+        """, (list(space_ids), list(skip))
+    ))
+    by_space = {}
+    for block in blocks:
+        by_space.setdefault(block["space_id"], []).append(block)
+    return by_space
+
+
+def insert_assignment(conn, location_id, template_id, base_address):
+    if type(location_id) is not int or type(template_id) is not int:
+        raise StructureError("Укажи объект и шаблон")
+    location = conn.execute(
+        "SELECT code FROM telemetry.location WHERE id = %s FOR UPDATE", (location_id,)
+    ).fetchone()
+    if not location:
+        raise StructureError("Объект не найден")
+    templates = read_templates(conn, [template_id])
+    if not templates or not templates[0]["slots"]:
+        raise StructureError("Шаблон не найден или в нём нет слотов")
+    tpl = templates[0]
+    keys = [slot["output_key"] for slot in tpl["slots"]]
+    space = address_spaces(conn, [location_id], lock=True)[location_id]
+    blocks = active_blocks(conn, [space])
+    check_block(blocks.get(space, []), location_id, base_address, tpl["words"], keys)
+    instance_id = conn.execute(
+        "INSERT INTO telemetry.instance"
+        " (location_id, template_id, modbus_base_address, valid_from)"
+        " VALUES (%s, %s, %s, now()) RETURNING id",
+        (location_id, template_id, base_address),
+    ).fetchone()[0]
     return {
-        "ok": True,
-        "instance_id": instance_id,
-        "message": (
-            f"Шаблон {template[0]} назначен на {location[0]}: "
-            f"база 0x{base_address:X}, {words} слов"
-        ),
+        "ok": True, "instance_id": instance_id,
+        "message": f"Шаблон {tpl['code']} назначен на {location[0]}: "
+                   f"база 0x{base_address:X}, {tpl['words']} слов",
     }
+
+
+def assign_template(dsn, location_id, template_id, base_address) -> dict:
+    with psycopg.connect(dsn, connect_timeout=3) as conn:
+        return insert_assignment(conn, location_id, template_id, base_address)
 
 
 def unassign_template(dsn, instance_id) -> dict:
     with psycopg.connect(dsn, connect_timeout=3) as conn:
         row = conn.execute(
-            "SELECT valid_to FROM telemetry.instance WHERE id = %s", (instance_id,)
+            "SELECT valid_to FROM telemetry.instance WHERE id = %s FOR UPDATE", (instance_id,)
         ).fetchone()
         if not row:
             raise StructureError("Назначение не найдено")
@@ -454,7 +356,7 @@ def unassign_template(dsn, instance_id) -> dict:
 # ---------- запись: привязка устройств (device_setting) ----------
 
 def bind_device(dsn, device_eui, device_name, setting_number, instance_id,
-                word_order="high_first") -> dict:
+                word_order="high_first", register_count=None, expected_setting_id=...) -> dict:
     device_eui = (device_eui or "").strip().lower()
     if HEX16_RE.fullmatch(device_eui) is None:
         raise StructureError("DevEUI: ровно 16 hex-символов")
@@ -467,12 +369,12 @@ def bind_device(dsn, device_eui, device_name, setting_number, instance_id,
         raise StructureError(f"word_order: {', '.join(WORD_ORDER)}")
     with psycopg.connect(dsn, connect_timeout=3) as conn:
         rows = _rows(conn.execute(
-            "SELECT i.id, i.location_id, i.template_id, i.valid_to,"
+            "SELECT i.id, i.location_id, i.template_id, i.valid_to, i.modbus_base_address,"
             " l.code AS location_code, t.code AS template_code"
             " FROM telemetry.instance i"
             " JOIN telemetry.template t ON t.id = i.template_id"
             " JOIN telemetry.location l ON l.id = i.location_id"
-            " WHERE i.id = %s", (instance_id,)
+            " WHERE i.id = %s FOR UPDATE OF l, i", (instance_id,)
         ))
         instance = rows[0] if rows else None
         if not instance:
@@ -484,12 +386,27 @@ def bind_device(dsn, device_eui, device_name, setting_number, instance_id,
             " FROM telemetry.slot s JOIN telemetry.parameter p ON p.id = s.parameter_id"
             " WHERE s.template_id = %s", (instance["template_id"],)
         ))
-        register_count = max(
+        words = max(
             (slot["modbus_offset"] + _width(slot["raw"]) for slot in slots), default=0
         )
-        if not 1 <= register_count <= 125:
-            raise StructureError("Блок шаблона должен занимать 1..125 регистров")
-        previous = conn.execute(
+        if register_count is None:
+            register_count = words
+        if type(register_count) is not int or not 1 <= words <= register_count <= 125:
+            raise StructureError(f"Размер опроса должен быть от {words} до 125 регистров")
+        lid = instance["location_id"]
+        space = address_spaces(conn, [lid], lock=True)[lid]
+        other = active_blocks(conn, [space], [instance_id])
+        check_block(other.get(space, []), lid, instance["modbus_base_address"], register_count, [])
+        if expected_setting_id is not ...:
+            current = conn.execute(
+                "SELECT id FROM telemetry.device_setting WHERE device_eui = %s"
+                " AND setting_number = %s AND valid_to IS NULL FOR UPDATE",
+                (device_eui, setting_number),
+            ).fetchone()
+            if (current[0] if current else None) != expected_setting_id:
+                raise StructureError("Привязка уже изменилась. Обнови данные и повтори действие")
+        # If the user saw a free slot, never close a binding added since the check.
+        previous = [] if expected_setting_id is None else conn.execute(
             "UPDATE telemetry.device_setting SET valid_to = now()"
             " WHERE device_eui = %s AND setting_number = %s AND valid_to IS NULL"
             " RETURNING map_name",
@@ -508,7 +425,7 @@ def bind_device(dsn, device_eui, device_name, setting_number, instance_id,
             )
         except psycopg.errors.UniqueViolation:
             raise StructureError(
-                "Такая привязка уже существует (повтор в ту же секунду?) — обнови страницу"
+                "Опрос уже привязан. Обновите данные и повторите действие"
             ) from None
     replaced = ", ".join(sorted({r[0] for r in previous})) or "—"
     return {

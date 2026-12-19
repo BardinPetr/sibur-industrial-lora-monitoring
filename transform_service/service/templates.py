@@ -320,6 +320,13 @@ def _validate_schema(engine):
 
 def seed_demo(dsn):
     repo = PostgresTemplates(dsn)
+    try:
+        _seed_demo(repo)
+    finally:
+        repo.engine.dispose()
+
+
+def _seed_demo(repo):
     schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
     with repo.engine.begin() as connection:
         connection.exec_driver_sql(schema)

@@ -3,22 +3,53 @@ import { api, Health } from './api'
 import Gateways from './pages/Gateways'
 import Devices from './pages/Devices'
 import Data from './pages/Data'
+import MapReview from './pages/MapReview'
 import Structure from './pages/Structure'
 import Templates from './pages/Templates'
 import Parameters from './pages/Parameters'
 
-type Tab = 'structure' | 'templates' | 'parameters' | 'gateways' | 'devices' | 'data'
+type Tab = 'import' | 'structure' | 'templates' | 'parameters' | 'gateways' | 'devices' | 'data'
 const TABS: [Tab, string][] = [
-  ['structure', 'Структура'],
+  ['structure', 'Предприятие'],
   ['templates', 'Шаблоны'],
   ['parameters', 'Параметры'],
+  ['import', 'Импорт'],
   ['gateways', 'Шлюзы'],
   ['devices', 'Устройства'],
-  ['data', 'Данные'],
+  ['data', 'Диагностика'],
 ]
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('structure')
+  const [initial] = useState(() => {
+    const params = new URLSearchParams(location.search)
+    const tab = TABS.find(([key]) => params.get('tab') === key)?.[0] ?? 'structure'
+    const id = Number(params.get('id'))
+    return { tab, id: Number.isSafeInteger(id) && id > 0 ? id : undefined }
+  })
+  const [tab, setTab] = useState<Tab>(initial.tab)
+  const [focusId, setFocus] = useState<number | undefined>(initial.id)
+  const navigate = (next: Tab, id?: number) => {
+    if (document.querySelector('[data-dirty="true"]') &&
+        !confirm('Есть несохранённые изменения. Закрыть редактор и потерять их?')) return
+    const url = new URL(location.href)
+    url.searchParams.set('tab', next)
+    if (id) url.searchParams.set('id', String(id))
+    else url.searchParams.delete('id')
+    history.replaceState(null, '', url)
+    setTab(next)
+    setFocus(id)
+    window.scrollTo(0, 0)
+  }
+  useEffect(() => {
+    const protect = (e: BeforeUnloadEvent) => {
+      if (document.querySelector('[data-dirty="true"]')) {
+        e.preventDefault()
+        e.returnValue = true
+      }
+    }
+    window.addEventListener('beforeunload', protect)
+    return () => window.removeEventListener('beforeunload', protect)
+  }, [])
   const [health, setHealth] = useState<Health | null>(null)
 
   useEffect(() => {
@@ -31,10 +62,12 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <h1>Пульт ChirpStack</h1>
+        <h1><svg aria-hidden="true" width="25" height="25" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M1 6 12 0l11 6-11 6zM1 8l10 5.5V24L1 18.5zM13 13.5 23 8v4.3L13 18zm0 6.7 10-5.7v4L13 24z" />
+        </svg>Пульт</h1>
         <nav>
           {TABS.map(([id, label]) => (
-            <button key={id} className={tab === id ? 'tab active' : 'tab'} onClick={() => setTab(id)}>
+            <button key={id} className={tab === id ? 'tab active' : 'tab'} aria-current={tab === id ? "page" : undefined} onClick={() => navigate(id)}>
               {label}
             </button>
           ))}
@@ -54,12 +87,13 @@ export default function App() {
         </div>
       )}
 
-      {tab === 'structure' && <Structure />}
-      {tab === 'templates' && <Templates />}
-      {tab === 'parameters' && <Parameters />}
+      {tab === 'structure' && <Structure focusId={focusId} navigate={navigate} />}
+      {tab === 'templates' && <Templates focusId={focusId} navigate={navigate} />}
+      {tab === 'parameters' && <Parameters focusId={focusId} navigate={navigate} />}
+      {tab === 'import' && <MapReview focusId={focusId} navigate={navigate} />}
       {tab === 'gateways' && <Gateways />}
       {tab === 'devices' && <Devices />}
-      {tab === 'data' && <Data />}
+      {tab === 'data' && <Data focusId={focusId} navigate={navigate} />}
     </div>
   )
 }

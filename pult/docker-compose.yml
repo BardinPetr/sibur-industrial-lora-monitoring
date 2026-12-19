@@ -13,6 +13,7 @@ services:
     restart: unless-stopped
     environment:
       - CHIRPSTACK_API=${CHIRPSTACK_API:-chirpstack:8080}
+      - PULT_DIAGNOSTICS_TOPIC=${PULT_DIAGNOSTICS_TOPIC:-sibur/pult/transform}
       - MQTT_HOST=${MQTT_HOST:-mosquitto}
       - DATABASE_URL=${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
       - CHIRPSTACK_TOKEN=${CHIRPSTACK_TOKEN:-}

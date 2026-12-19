@@ -394,7 +394,7 @@ def run_cabinet(a, devices, gw):
                 if now >= next_poll[dev.dev_eui]:
                     next_poll[dev.dev_eui] = now + a.interval
                     cab = cabs[dev.dev_eui]
-                    cab.tick()
+                    cab.tick(a.interval)
                     for idx, poll_id, frames in cab.periodic_frames(a.max_chunk):
                         outbox.extend((dev, a.fport, f) for f in frames)
                     log("SIM", f"{cab.device_id}: цикл опроса, {len(cab.settings)} настроек")

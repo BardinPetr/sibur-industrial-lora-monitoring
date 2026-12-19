@@ -94,6 +94,7 @@ services:
       TEMPLATE_BACKEND: ${TEMPLATE_BACKEND:-fixture}
       DATABASE_URL: ${DATABASE_URL:-postgresql://demo:local_demo_only@db:5432/templates}
       OUTPUT_DIR: /data
+      PULT_DIAGNOSTICS_TOPIC: ${PULT_DIAGNOSTICS_TOPIC:-sibur/pult/transform}
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
     volumes:
       - decoded_data:/data
@@ -145,6 +146,7 @@ services:
     profiles: [pult]
     restart: unless-stopped
     environment:
+      - PULT_DIAGNOSTICS_TOPIC=${PULT_DIAGNOSTICS_TOPIC:-sibur/pult/transform}
       - CHIRPSTACK_API=${CHIRPSTACK_API:-chirpstack:8080}
       - MQTT_HOST=${MQTT_HOST:-mosquitto}
       - DATABASE_URL=${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}

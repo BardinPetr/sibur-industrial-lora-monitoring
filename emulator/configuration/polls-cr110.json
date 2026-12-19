@@ -1,0 +1,119 @@
+{
+  "_comment": "Полная карта CR110 по Modbus RTU edge.pdf. Индекс настройки локален для каждого DevEUI. Порядок слов uint32 в эмуляторе и привязках: high_first.",
+  "devices": {
+    "0011223344556611": {
+      "device_id": "si23-cr110-a",
+      "data_format": "registers_be",
+      "simulation_profile": "cr110",
+      "settings": [
+        {
+          "poll_id": "room-full",
+          "start_address": 0,
+          "count": 10
+        },
+        {
+          "poll_id": "cc01-full",
+          "start_address": 256,
+          "count": 3
+        },
+        {
+          "poll_id": "cc02-full",
+          "start_address": 272,
+          "count": 3
+        },
+        {
+          "poll_id": "cc03-full",
+          "start_address": 288,
+          "count": 3
+        },
+        {
+          "poll_id": "cc04-full",
+          "start_address": 304,
+          "count": 3
+        },
+        {
+          "poll_id": "cc05-full",
+          "start_address": 320,
+          "count": 3
+        },
+        {
+          "poll_id": "cc06-full",
+          "start_address": 336,
+          "count": 3
+        },
+        {
+          "poll_id": "cc07-full",
+          "start_address": 352,
+          "count": 3
+        },
+        {
+          "poll_id": "cc08-full",
+          "start_address": 368,
+          "count": 3
+        },
+        {
+          "poll_id": "cc09-full",
+          "start_address": 384,
+          "count": 3
+        }
+      ]
+    },
+    "0011223344556612": {
+      "device_id": "si23-cr110-b",
+      "data_format": "registers_be",
+      "simulation_profile": "cr110",
+      "settings": [
+        {
+          "poll_id": "cc10-full",
+          "start_address": 400,
+          "count": 3
+        },
+        {
+          "poll_id": "cc11-full",
+          "start_address": 416,
+          "count": 3
+        },
+        {
+          "poll_id": "cc12-full",
+          "start_address": 432,
+          "count": 3
+        },
+        {
+          "poll_id": "cc13-full",
+          "start_address": 448,
+          "count": 3
+        },
+        {
+          "poll_id": "cc14-full",
+          "start_address": 464,
+          "count": 3
+        },
+        {
+          "poll_id": "rc01-full",
+          "start_address": 512,
+          "count": 4
+        },
+        {
+          "poll_id": "rc02-full",
+          "start_address": 528,
+          "count": 4
+        },
+        {
+          "poll_id": "rc03-full",
+          "start_address": 544,
+          "count": 4
+        },
+        {
+          "poll_id": "pc01-full",
+          "start_address": 768,
+          "count": 15
+        },
+        {
+          "poll_id": "pc02-full",
+          "start_address": 800,
+          "count": 15
+        }
+      ]
+    }
+  }
+}

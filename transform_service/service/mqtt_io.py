@@ -35,6 +35,21 @@ def endpoint():
     return os.getenv("MQTT_HOST", "localhost"), int(os.getenv("MQTT_PORT", "8883" if tls else "1883"))
 
 
+def _diagnose(client, topic, message, status, diagnostic):
+    """Optional live status. Diagnostics must never delay ACK or trigger replay."""
+    if not topic or not message.topic.startswith("application/"):
+        return
+    try:
+        raw = json.loads(message.payload)
+        event_id = raw.get("deduplicationId")
+        if not isinstance(event_id, str) or not event_id:
+            return
+        body = json.dumps(dict(diagnostic, event_id=event_id, status=status), allow_nan=False)
+        client.publish(topic, body, qos=0, retain=False)
+    except Exception:
+        log.warning("Diagnostic unavailable", exc_info=True)
+
+
 def consume(transformer):
     client_id = os.getenv("MQTT_CLIENT_ID", "sibur-transform-v1")
     if not client_id:
@@ -72,15 +87,20 @@ def consume(transformer):
         ready.unlink(missing_ok=True)
         log.info("MQTT disconnected: %s", reason)
 
+    diagnostics_topic = os.getenv("PULT_DIAGNOSTICS_TOPIC")
+
     def on_message(client, userdata, message):
+        diagnostic = {} if diagnostics_topic else None
         try:
             result, path = transformer.handle(
-                message.topic, message.payload, retained=message.retain, qos=message.qos
+                message.topic, message.payload, retained=message.retain, qos=message.qos,
+                diagnostic=diagnostic,
             )
             if message.qos:
                 status = client.ack(message.mid, message.qos)
                 if status != mqtt.MQTT_ERR_SUCCESS:
                     raise RuntimeError(f"MQTT ACK failed: {status}")
+            _diagnose(client, diagnostics_topic, message, result, diagnostic)
             if path is not None:
                 output = path.name
             elif result == "pending":
@@ -89,6 +109,8 @@ def consume(transformer):
                 output = "console"
             log.info("%s topic=%s output=%s", result, message.topic, output)
         except Exception as error:
+            _diagnose(client, diagnostics_topic, message, "failed",
+                      {"error": f"{type(error).__name__} · сообщение не подтверждено"})
             # Leave transient failures unacknowledged for the durable session.
             log.exception("Processing failed before ACK")
             stop_with(error)

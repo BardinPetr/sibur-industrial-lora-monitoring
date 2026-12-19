@@ -1,0 +1,255 @@
+version: 1
+groups:
+- prefix: ''
+  first: 1
+  count: 1
+  start: 0
+  step: 0
+  fields:
+  - offset: 0
+    key: temp_room_1
+    type: int16
+    bit: null
+    scale: 0.01
+    unit: °C
+  - offset: 1
+    key: temp_room_2
+    type: int16
+    bit: null
+    scale: 0.01
+    unit: °C
+  - offset: 2
+    key: temp_room_3
+    type: int16
+    bit: null
+    scale: 0.01
+    unit: °C
+  - offset: 3
+    key: temp_room_4
+    type: int16
+    bit: null
+    scale: 0.01
+    unit: °C
+  - offset: 4
+    key: dust_room
+    type: uint32
+    bit: null
+    scale: 1.0e-05
+    unit: мг/м³
+  - offset: 6
+    key: hum_room
+    type: uint16
+    bit: null
+    scale: 0.01
+    unit: '%'
+  - offset: 7
+    key: temp_hygro
+    type: int16
+    bit: null
+    scale: 0.01
+    unit: °C
+  - offset: 8
+    key: press_room
+    type: uint16
+    bit: null
+    scale: 0.1
+    unit: мм рт. ст.
+  - offset: 9
+    key: room_leak
+    type: bit
+    bit: 0
+    scale: 1.0
+    unit: null
+  - offset: 9
+    key: ctrl_cabinet_status
+    type: bit
+    bit: 1
+    scale: 1.0
+    unit: null
+  - offset: 9
+    key: motion_1
+    type: bit
+    bit: 2
+    scale: 1.0
+    unit: null
+  - offset: 9
+    key: motion_2
+    type: bit
+    bit: 3
+    scale: 1.0
+    unit: null
+  - offset: 9
+    key: ac_1_run
+    type: bit
+    bit: 4
+    scale: 1.0
+    unit: null
+  - offset: 9
+    key: ac_2_run
+    type: bit
+    bit: 5
+    scale: 1.0
+    unit: null
+  - offset: 9
+    key: dehum_1_run
+    type: bit
+    bit: 6
+    scale: 1.0
+    unit: null
+  - offset: 9
+    key: dehum_2_run
+    type: bit
+    bit: 7
+    scale: 1.0
+    unit: null
+- prefix: CC
+  first: 1
+  count: 14
+  start: 256
+  step: 16
+  fields:
+  - offset: 0
+    key: temp
+    type: int16
+    bit: null
+    scale: 0.01
+    unit: °C
+  - offset: 1
+    key: hum
+    type: uint16
+    bit: null
+    scale: 0.01
+    unit: '%'
+  - offset: 2
+    key: door_open
+    type: bit
+    bit: 0
+    scale: 1.0
+    unit: null
+  - offset: 2
+    key: leak
+    type: bit
+    bit: 1
+    scale: 1.0
+    unit: null
+  - offset: 2
+    key: ups_bypass
+    type: bit
+    bit: 2
+    scale: 1.0
+    unit: null
+  - offset: 2
+    key: ups_low_bat
+    type: bit
+    bit: 3
+    scale: 1.0
+    unit: null
+- prefix: RC
+  first: 1
+  count: 3
+  start: 512
+  step: 16
+  fields:
+  - offset: 0
+    key: temp
+    type: int16
+    bit: null
+    scale: 0.01
+    unit: °C
+  - offset: 1
+    key: dust
+    type: uint32
+    bit: null
+    scale: 1.0e-05
+    unit: мг/м³
+  - offset: 3
+    key: door_open
+    type: bit
+    bit: 0
+    scale: 1.0
+    unit: null
+  - offset: 3
+    key: leak
+    type: bit
+    bit: 1
+    scale: 1.0
+    unit: null
+  - offset: 3
+    key: smoke
+    type: bit
+    bit: 2
+    scale: 1.0
+    unit: null
+  - offset: 3
+    key: fan_on
+    type: bit
+    bit: 3
+    scale: 1.0
+    unit: null
+- prefix: PC
+  first: 1
+  count: 2
+  start: 768
+  step: 32
+  fields:
+  - offset: 0
+    key: temp
+    type: int16
+    bit: null
+    scale: 0.01
+    unit: °C
+  - offset: 1
+    key: hum
+    type: uint16
+    bit: null
+    scale: 0.01
+    unit: '%'
+  - offset: 2
+    key: pa_active
+    type: uint32
+    bit: null
+    scale: 0.01
+    unit: Вт
+  - offset: 4
+    key: pb_active
+    type: uint32
+    bit: null
+    scale: 0.01
+    unit: Вт
+  - offset: 6
+    key: pc_active
+    type: uint32
+    bit: null
+    scale: 0.01
+    unit: Вт
+  - offset: 8
+    key: e_phase_a
+    type: uint32
+    bit: null
+    scale: 0.01
+    unit: кВт·ч
+  - offset: 10
+    key: e_phase_b
+    type: uint32
+    bit: null
+    scale: 0.01
+    unit: кВт·ч
+  - offset: 12
+    key: e_phase_c
+    type: uint32
+    bit: null
+    scale: 0.01
+    unit: кВт·ч
+  - offset: 14
+    key: door_open
+    type: bit
+    bit: 0
+    scale: 1.0
+    unit: null
+  - offset: 14
+    key: fan_on
+    type: bit
+    bit: 1
+    scale: 1.0
+    unit: null
+warnings: []

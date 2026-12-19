@@ -18,7 +18,9 @@ else PY=python3; fi
 
 SIM_LOG=${SIM_LOG:-/tmp/emulator-sim.log}
 
-sim_pid() { pgrep -f 'research/sim.py' | head -1 || true; }
+# Отдельный профиль CR110 использует собственный файл устройств и процесс.
+SIM_PATTERN='research/sim[.]py .*--devices-file ([^ ]*/)?devices[.]json( |$)'
+sim_pid() { pgrep -f "$SIM_PATTERN" | head -1 || true; }
 
 cmd_start() {
     if [ -n "$(sim_pid)" ]; then
@@ -36,7 +38,7 @@ cmd_start() {
 }
 
 cmd_stop() {
-    if pkill -f 'research/sim.py' 2>/dev/null; then
+    if pkill -f "$SIM_PATTERN" 2>/dev/null; then
         echo "Эмулятор остановлен"
     else
         echo "Эмулятор не был запущен"
