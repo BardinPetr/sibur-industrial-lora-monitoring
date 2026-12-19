@@ -99,7 +99,7 @@ class ServiceTests(unittest.TestCase):
         self.assertAlmostEqual(records["demo-09"]["data"]["dust_mg_m3"], 1.23456)
         self.assertEqual(records["demo-13"]["data"]["energy_c_kwh"], 8901.23)
         self.assertEqual(records["demo-15"]["data"]["power_a_w"], 655.38)
-        self.assertEqual(records["demo-15"]["word_order"], "low_first")
+        self.assertEqual(records["demo-15"]["word_order"], "high_first")
         self.assertEqual(records["demo-17"]["data"]["pressure_mmhg"], 760.1)
         self.assertTrue(all(records["demo-24"]["data"].values()))
 

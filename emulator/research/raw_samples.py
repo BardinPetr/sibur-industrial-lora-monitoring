@@ -26,7 +26,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from cabinet import Cabinet  # noqa: E402
+from cabinet import Cabinet, INITIAL_VALUES as SEED  # noqa: E402
 from sibur_chirpstack import modbus  # noqa: E402
 from sibur_chirpstack.vega import (  # noqa: E402
     FrameError, Reassembler, build_frames, parse_frame, registers_from_data)
@@ -40,20 +40,6 @@ STARTS = {"cc01-env": 256, "cc01-flags": 258, "cc14-env": 464, "cc14-flags": 466
           "room-env": 0, "room-flags": 9, "rc01-full": 512, "rc03-full": 544,
           "pc01-full": 768, "pc02-full": 800}
 
-# Детерминированные значения регистров для образцов (не «живые» данные шкафа).
-# cc*-env: int16 температура x100 и влажность x100 (масштаб 0.01 — в шаблонах telemetry).
-SEED = {
-    "cc01-env": [2350, 4567],
-    "cc01-flags": [1],
-    "cc14-env": [2234, 4380],
-    "cc14-flags": [2],
-    "room-env": [2205, 5012, 993, 12, 0, 4, 220, 640, 1],
-    "room-flags": [0],
-    "rc01-full": [2312, 4498, 66, 1],
-    "rc03-full": [2287, 4420, 71, 0],
-    "pc01-full": [2301, 4533, 5, 12, 0, 1, 0, 100, 380, 220, 50, 7, 0, 0, 1],
-    "pc02-full": [2298, 4510, 4, 11, 0, 1, 0, 98, 381, 221, 49, 8, 0, 0, 1],
-}
 
 
 def build_cycle(polls_path):

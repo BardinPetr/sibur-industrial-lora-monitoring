@@ -1,3 +1,4 @@
+
 import argparse
 import logging
 import os
@@ -5,11 +6,15 @@ import os
 from .core import JsonSink, Transformer
 from .mqtt_io import consume, publish_demo
 from .templates import FixtureTemplates, PostgresTemplates, seed_demo
+from .integrations.scada.publisher import main as publish_scada
 
 
 def main():
     parser = argparse.ArgumentParser(description="Modbus register transformation service")
-    parser.add_argument("command", choices=["consume", "publish-demo", "seed-demo"])
+    parser.add_argument(
+        "command",
+        choices=["consume", "publish-demo", "seed-demo", "publish-scada"],
+    )
     args = parser.parse_args()
     level_name = os.getenv("LOG_LEVEL", "DEBUG").upper()
     allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -21,10 +26,13 @@ def main():
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     dsn = os.getenv("DATABASE_URL")
+
     if args.command == "seed-demo":
         seed_demo(dsn)
     elif args.command == "publish-demo":
         publish_demo()
+    elif args.command == "publish-scada":
+        publish_scada()
     else:
         backend = os.getenv("TEMPLATE_BACKEND", "fixture")
         if backend == "fixture":

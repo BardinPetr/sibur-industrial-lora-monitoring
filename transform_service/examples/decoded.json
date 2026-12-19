@@ -13,7 +13,7 @@
     },
     "start_address": 256,
     "word_order": "high_first",
-    "payload_sha256": "73f05b84aa932e9bbeac8d7ad53ae8969f9e7cd285a9b6513ff1635f324b6f20",
+    "payload_sha256": "8206dce98b8f9fa57419f86d01765e7a9c83dbfc6ad39a528692555c94048da4",
     "data": {
       "humidity_pct": 45.67,
       "temperature_c": 23.5
@@ -57,7 +57,7 @@
     },
     "start_address": 256,
     "word_order": "high_first",
-    "payload_sha256": "25f2d534227e8a9c657c7c404f671a8af7c5b7a1eb40f34dfe61989fe1c4c244",
+    "payload_sha256": "887db8230c8d03e0214a74c4d6703ce2aa94b6fbee5bd8bb5cd77cb16b83548c",
     "data": {
       "humidity_pct": 48.2,
       "temperature_c": -1.25
@@ -101,7 +101,7 @@
     },
     "start_address": 464,
     "word_order": "high_first",
-    "payload_sha256": "d80b3748447aa871b07114f3e6a80f47b8eaf326d4be22eafd1d6a7487e1711d",
+    "payload_sha256": "a2286067230767b35c5ad571a1268f6bb7b3b545c729a143807290808324eca6",
     "data": {
       "humidity_pct": 0.0,
       "temperature_c": 0.0
@@ -145,7 +145,7 @@
     },
     "start_address": 464,
     "word_order": "high_first",
-    "payload_sha256": "4dc3bf515919683a8671ed5d5a671c8263c5a29448b99b2dee24a054fcf2a3da",
+    "payload_sha256": "a85cfe6c21ef56c8176116df969ac861c12c84a75708b7759f93f23e15ce4e60",
     "data": {
       "humidity_pct": 100.0,
       "temperature_c": 31.25
@@ -189,7 +189,7 @@
     },
     "start_address": 258,
     "word_order": "high_first",
-    "payload_sha256": "3e9dac719e78f2e144d830b893305337ad290c30a5d796891f19d77f46313936",
+    "payload_sha256": "cefc29ce8aa2e8209388bf1ac11a830389674f8c87925ad7357c576be93185ac",
     "data": {
       "door_open": false,
       "leak": false,
@@ -257,7 +257,7 @@
     },
     "start_address": 258,
     "word_order": "high_first",
-    "payload_sha256": "94eb9364a2ad76f986a387127a28949946ba4cb99423cc1b084597bc19ca4ca8",
+    "payload_sha256": "c34afed2c5ace770c65b5a3a5d66cc7bc2db2b138003f28550f681a9343f72a2",
     "data": {
       "door_open": true,
       "leak": false,
@@ -325,7 +325,7 @@
     },
     "start_address": 466,
     "word_order": "high_first",
-    "payload_sha256": "974e655ecdc98e431cf3ffdbbda88ab2d36585af006090e2a1f6ccca0bd1cc00",
+    "payload_sha256": "326a222acdd5be8ddff27fc58a309effd7a9d41fd29d4748a56eb35bb37eead7",
     "data": {
       "door_open": false,
       "leak": true,
@@ -393,7 +393,7 @@
     },
     "start_address": 466,
     "word_order": "high_first",
-    "payload_sha256": "a492b55c084d5e78dbe9d6a74c4cd607878355dd0bd70947cc126c6d47a084a3",
+    "payload_sha256": "f466d07b766e9b14497ba3390204f8c48fa7e18eb56791a6c43c23bff2ea24e1",
     "data": {
       "door_open": true,
       "leak": true,
@@ -461,7 +461,7 @@
     },
     "start_address": 512,
     "word_order": "high_first",
-    "payload_sha256": "159e2c02736516e30522af84323b6305cdf8e97d8aea877d594dbc844666e955",
+    "payload_sha256": "8e4a74403ca70fc42b98793f3db12f2e2391553a6696b32737ae2427dded9fcc",
     "data": {
       "door_open": false,
       "dust_mg_m3": 1.23456,
@@ -553,7 +553,7 @@
     },
     "start_address": 512,
     "word_order": "high_first",
-    "payload_sha256": "0b7f84e7da76e4fa9100303aa07c2a8d30fc499a0b8d7d888187f95732497ed2",
+    "payload_sha256": "7ddd0b97d00512e5c9e110b62faf03076c8753cd4750dddfadec621452255e37",
     "data": {
       "door_open": false,
       "dust_mg_m3": 7e-05,
@@ -645,7 +645,7 @@
     },
     "start_address": 544,
     "word_order": "high_first",
-    "payload_sha256": "dcad673c62a4af7b16b0a96b5586aeaa690502ad19a07dce69e4d2e0139f245c",
+    "payload_sha256": "7512e8484708411ef4c87e0090abd8320e64a31be117489b75113030619ba17a",
     "data": {
       "door_open": true,
       "dust_mg_m3": 2.0,
@@ -737,7 +737,7 @@
     },
     "start_address": 544,
     "word_order": "high_first",
-    "payload_sha256": "4f54b31b8b9f9e223637542038de82a6a8f630ac30caba06314734e2ab8dd854",
+    "payload_sha256": "80bb07fae73ede64ef2cff2f42c7664ba2f1c983edeadf4d41a5ff229031a36a",
     "data": {
       "door_open": false,
       "dust_mg_m3": 0.0,
@@ -829,7 +829,7 @@
     },
     "start_address": 768,
     "word_order": "high_first",
-    "payload_sha256": "9c19a06eaebe949638205ceafc43a67464038d4f44cc218042fa544c631b99ed",
+    "payload_sha256": "e1d77ea069113ebc6cbd452840c404c9cd0697b67247b26c118614a0db1deaf7",
     "data": {
       "door_open": true,
       "energy_a_kwh": 6789.01,
@@ -969,7 +969,7 @@
     },
     "start_address": 768,
     "word_order": "high_first",
-    "payload_sha256": "0dc6081eb30e1a34205f6baa2902d3737db3ac92037ade12acd8c242b149cf1c",
+    "payload_sha256": "4d1a86105538df1cfbd4788d7e1b85c4c2ebec9b6c043dfb75bf19bd4c2ec8be",
     "data": {
       "door_open": false,
       "energy_a_kwh": 1000.0,
@@ -1108,8 +1108,8 @@
       "version": 1
     },
     "start_address": 800,
-    "word_order": "low_first",
-    "payload_sha256": "36beba9445f739be9b6d7b8bfdb9d367c8bd734cea537cfd613d09ce45c930ef",
+    "word_order": "high_first",
+    "payload_sha256": "1fe2281a64e672215c4caf4a32a9a762b0aa3fe89d7c7ffd588cbc29ac2e8f06",
     "data": {
       "door_open": true,
       "energy_a_kwh": 4300.01,
@@ -1248,8 +1248,8 @@
       "version": 1
     },
     "start_address": 800,
-    "word_order": "low_first",
-    "payload_sha256": "4b6c85bf47230f2c29056f4d2abc9073ce2036fd4cc726770f8ecd89d539fb94",
+    "word_order": "high_first",
+    "payload_sha256": "2cb3a977cce49d4fe85cb6b00446452f32b91254c18327fcb08113879602014c",
     "data": {
       "door_open": false,
       "energy_a_kwh": 9999.99,
@@ -1389,7 +1389,7 @@
     },
     "start_address": 0,
     "word_order": "high_first",
-    "payload_sha256": "ca5d64dc4cd731e4e271d0de307c60e2f0caaf9823168937049d14c09ab14dc3",
+    "payload_sha256": "8de61e3eb643d4bab935f8b030de03f9991047e565e3eb02f8ebcc8b2cde3dce",
     "data": {
       "dust_mg_m3": 0.004,
       "humidity_pct": 45.5,
@@ -1505,7 +1505,7 @@
     },
     "start_address": 0,
     "word_order": "high_first",
-    "payload_sha256": "1ce4a2cc9a8cbc3842b3452c74c093005cf12c95d1f28e47dac6e6addd649b4d",
+    "payload_sha256": "4c0d72a0fb03fab2d21c0236aefd88494b88efe5f23aa477cfd75662d7528e4b",
     "data": {
       "dust_mg_m3": 1.2,
       "humidity_pct": 65.0,
@@ -1621,7 +1621,7 @@
     },
     "start_address": 0,
     "word_order": "high_first",
-    "payload_sha256": "8848e5d91ec2c66ef44ffc653e533fa24c8fa6a90bcf0a9c1be2df42c40b9a56",
+    "payload_sha256": "a3ac9911bb7e4db1016ec8673e8418aa73da6ea538269089797b348495c16c49",
     "data": {
       "dust_mg_m3": 0.0,
       "humidity_pct": 50.5,
@@ -1737,7 +1737,7 @@
     },
     "start_address": 0,
     "word_order": "high_first",
-    "payload_sha256": "98c0ddde4e6191b9f2fa36a080faae946cdf2aa4d8d3d15c99214311be1a8745",
+    "payload_sha256": "640a79bbc5a7602fd5d7317b3e35946d2019f7f8a8bfa538eaf0611a0674b65b",
     "data": {
       "dust_mg_m3": 0.65538,
       "humidity_pct": 33.5,
@@ -1853,7 +1853,7 @@
     },
     "start_address": 9,
     "word_order": "high_first",
-    "payload_sha256": "a541a1225a455f2a5a4011db0b4c71742ef6caa6094b7eb5379c7a7dea26cfa0",
+    "payload_sha256": "c826d7685369f356921e956b77fea4f16cced7a3b96fd6e603cab672d1f351bc",
     "data": {
       "ac_1_run": false,
       "ac_2_run": false,
@@ -1969,7 +1969,7 @@
     },
     "start_address": 9,
     "word_order": "high_first",
-    "payload_sha256": "9c5f6a8058554807bff0dc9547616f366d66a7dccf1d69899c03b3babb2b8414",
+    "payload_sha256": "9d37422283eb3a1fe4438dd92a7f7a29071aeed606d02a6fc81d9f188f4a1917",
     "data": {
       "ac_1_run": true,
       "ac_2_run": false,
@@ -2085,7 +2085,7 @@
     },
     "start_address": 9,
     "word_order": "high_first",
-    "payload_sha256": "9fb1daa75177d44aa3494e553dbc251e0cf214ce26957dba52cdb42e3767191f",
+    "payload_sha256": "7a241440acab19047e9a441326a8cedd77abfaebded61a53adf0816ad78b8445",
     "data": {
       "ac_1_run": false,
       "ac_2_run": true,
@@ -2201,7 +2201,7 @@
     },
     "start_address": 9,
     "word_order": "high_first",
-    "payload_sha256": "b057107ae2be74b414722a4d41991f4e94f796f6ba7fd0747eae0bf147ad7238",
+    "payload_sha256": "af0407d02145ef582e180ab2cc0e66f40d43f0ce6f277e8f61344fe0474df0ae",
     "data": {
       "ac_1_run": true,
       "ac_2_run": true,

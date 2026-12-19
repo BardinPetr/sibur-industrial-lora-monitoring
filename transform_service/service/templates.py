@@ -415,7 +415,7 @@ def seed_demo(dsn):
                     template_id=template_by_block[block_code].id,
                     modbus_base_address=base + block_start,
                     valid_from=cast(
-                        literal("-infinity", type_=String()),
+                        literal("1970-01-01 00:00:00+00", type_=String()),
                         DateTime(timezone=True),
                     ),
                 )
@@ -441,7 +441,7 @@ def seed_demo(dsn):
                     map_name=layout_code,
                     map_sha256="fixture",
                     valid_from=cast(
-                        literal("-infinity", type_=String()),
+                        literal("1970-01-01 00:00:00+00", type_=String()),
                         DateTime(timezone=True),
                     ),
                 )
