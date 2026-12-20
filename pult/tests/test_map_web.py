@@ -1,0 +1,166 @@
+"""Exercise the standalone web app with a fake OpenRouter response and no database."""
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+import httpx
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "pult/backend"))
+
+import map_documents
+from map_web import app
+from portable_map import load_map
+
+LOCAL_URL = "http://127.0.0.1:18082"
+REQUEST_HEADER = {"X-Map-Request": "1"}
+DOCUMENT = "0x0100  Температура; 0x0101  Дверь"
+WARNING = "Сверить множитель температуры"
+MODEL = "test/model"
+
+
+def recognized_groups():
+    return [
+        {"prefix": "CC", "first": 1, "count": 2, "start": 256, "step": 16,
+         "fields": [[0, "temp", "int16", None, 0.01, "°C"],
+                    [1, "door", "bit", 0, 1, None]]},
+        {"prefix": "", "first": 1, "count": 1, "start": 0, "step": 0,
+         "fields": [[0, "humidity", "uint16", None, 0.1, "%"]]},
+    ]
+
+
+class MapWebTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.enterContext(patch.dict(os.environ, {
+            "OPENROUTER_API_KEY": "test-placeholder",
+            "PULT_MAP_KEY_FILE": "",
+            "PULT_MAP_MODEL": MODEL,
+        }))
+        self.enterContext(patch.object(map_documents, "_remaining", None))
+        self.openrouter = self.enterContext(patch("httpx.post"))
+        self.client = await self.enterAsyncContext(
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=LOCAL_URL)
+        )
+
+    def set_reply(self, groups):
+        result = json.dumps({"groups": groups, "warnings": [WARNING]})
+        self.openrouter.return_value = httpx.Response(
+            200,
+            request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+            json={"choices": [{"finish_reason": "stop", "message": {"content": result}}],
+                  "usage": {"cost": 123}},
+        )
+
+    async def upload(self, name="map.txt", content=DOCUMENT.encode(), headers=REQUEST_HEADER):
+        return await self.client.post("/api/maps/yaml", files={"file": (name, content)}, headers=headers)
+
+    def check_error(self, response, status):
+        self.assertEqual(response.status_code, status, response.text)
+        self.assertTrue(response.json()["detail"])
+
+    async def test_only_standalone_routes_are_registered(self):
+        self.assertEqual({route.path for route in app.routes},
+                         {"/", "/styles.css", "/map-web.js", "/api/maps/status", "/api/maps/yaml"})
+        page = await self.client.get("/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("text/html", page.headers["content-type"])
+        self.assertIn("Распознать и скачать YAML", page.text)
+        status = await self.client.get("/api/maps/status")
+        self.assertEqual(status.json(), {"enabled": True, "model": MODEL})
+        self.openrouter.assert_not_called()
+
+    async def test_recognizes_document_and_exports_portable_yaml(self):
+        self.set_reply(recognized_groups())
+        response = await self.upload(headers={**REQUEST_HEADER, "Origin": LOCAL_URL})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(set(result), {"yaml", "points", "warnings", "cost"})
+        self.assertEqual(result["cost"], 123)
+        self.assertEqual(result["points"], 5)
+        self.assertEqual(result["warnings"], [WARNING])
+
+        payload = yaml.safe_load(result["yaml"])
+        self.assertEqual(set(payload), {"version", "groups", "warnings"})
+        self.assertEqual(payload["version"], 1)
+        draft = load_map(result["yaml"].encode())
+        self.assertEqual([group.prefix for group in draft.groups], ["CC", ""])
+        self.assertEqual(draft.groups[0].fields[0].scale, 0.01)
+        self.assertEqual(draft.warnings, [WARNING])
+        self.assertEqual(result["points"], sum(group.count * len(group.fields) for group in draft.groups))
+
+        self.openrouter.assert_called_once()
+        messages = self.openrouter.call_args.kwargs["json"]["messages"]
+        self.assertEqual(messages[-1], {"role": "user", "content": "0x0100 Температура; 0x0101 Дверь"})
+
+    async def test_full_cabinet_name_is_not_numbered_twice(self):
+        groups = recognized_groups()
+        groups[0].update(prefix="XX01", count=1)
+        self.set_reply(groups)
+        result = (await self.upload()).json()
+        self.assertEqual(load_map(result["yaml"].encode()).groups[0].prefix, "XX")
+        self.assertIn("XX01", result["warnings"][0])
+
+    async def test_requires_request_header(self):
+        for headers in ({}, {"X-Map-Request": "0"}):
+            with self.subTest(headers=headers):
+                self.check_error(await self.upload(headers=headers), 403)
+        self.openrouter.assert_not_called()
+
+    async def test_rejects_external_host_and_origin(self):
+        host = await self.upload(headers={**REQUEST_HEADER, "Host": "example.invalid"})
+        self.assertIn(host.status_code, {400, 403}, host.text)
+        origin = await self.upload(headers={**REQUEST_HEADER, "Origin": "https://example.invalid"})
+        self.check_error(origin, 403)
+        self.openrouter.assert_not_called()
+
+    async def test_rejects_invalid_request_size(self):
+        for length, status in (("bad", 400), (str(2 * map_documents.MAX_SIZE), 413)):
+            with self.subTest(length=length):
+                response = await self.client.post(
+                    "/api/maps/yaml", headers={**REQUEST_HEADER, "Content-Length": length}
+                )
+                self.check_error(response, status)
+        self.openrouter.assert_not_called()
+
+    async def test_rejects_invalid_source_before_recognition(self):
+        response = await self.client.post("/api/maps/yaml", headers=REQUEST_HEADER)
+        self.check_error(response, 422)
+        for name, content, status in (
+            ("map.yaml", b"version: 99\ngroups: []\nwarnings: []\n", 400),
+            ("map.txt", b"\xff", 400),
+            ("empty.txt", b" \n", 400),
+            ("broken.pdf", b"invalid pdf", 400),
+            ("large.txt", b"a" * (map_documents.MAX_SIZE + 1), 413),
+            ("long.txt", b"a" * (map_documents.MAX_TEXT + 1), 413),
+        ):
+            with self.subTest(name=name):
+                self.check_error(await self.upload(name, content), status)
+        self.openrouter.assert_not_called()
+
+    async def test_rejects_recognized_layout_conflict(self):
+        groups = recognized_groups()
+        groups[0]["step"] = 1
+        self.set_reply(groups)
+        response = await self.upload()
+        self.check_error(response, 422)
+        self.assertNotIn("yaml", response.json())
+        self.openrouter.assert_called_once()
+
+    async def test_configured_call_limit_rejects_second_recognition(self):
+        self.set_reply(recognized_groups())
+        with patch.object(map_documents, "_remaining", 1):
+            first = await self.upload()
+            self.assertEqual(first.status_code, 200, first.text)
+            self.check_error(await self.upload(), 429)
+        self.openrouter.assert_called_once()
+
+    async def test_disabled_status_if_key_is_not_configured(self):
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": ""}):
+            status = await self.client.get("/api/maps/status")
+            self.assertEqual(status.json(), {"enabled": False, "model": MODEL})
+            self.check_error(await self.upload(), 503)
+        self.openrouter.assert_not_called()

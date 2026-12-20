@@ -1,0 +1,30 @@
+name: sibur-map
+services:
+  recognize:
+    image: sibur-map:local
+    pull_policy: never
+    user: "${MAP_USER:-65534:65534}"
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    tmpfs: [/tmp:size=64m]
+    mem_limit: 768m
+    pids_limit: 64
+    ports:
+      - "127.0.0.1:${MAP_WEB_PORT:-18082}:18082"
+    environment:
+      PULT_MAP_KEY_FILE: /run/secrets/openrouter
+      PULT_MAP_MODEL: ${PULT_MAP_MODEL:-}
+      PULT_MAP_MAX_CALLS: ${PULT_MAP_MAX_CALLS:-0}
+    volumes:
+      - type: bind
+        source: ${MAP_KEY_FILE:-./lm_key.txt}
+        target: /run/secrets/openrouter
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request as u,sys; sys.exit(not json.load(u.urlopen('http://127.0.0.1:18082/api/maps/status',timeout=3))['enabled'])"]
+      interval: 5s
+      timeout: 5s
+      retries: 5

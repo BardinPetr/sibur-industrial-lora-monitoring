@@ -1,0 +1,157 @@
+"""No paid requests. Integration tests need a separate MAP_TEST_DATABASE_URL."""
+import io
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "pult/backend"), str(ROOT / "transform_service")]
+from map_documents import extract, Group, recognize
+import map_review as review
+from portable_map import load_map
+import rooms
+import structure as st
+
+
+def series(count=2, start=256):
+    return Group(prefix="CC", first=1, count=count, start=start, step=16, fields=[
+        dict(offset=0, key="temp", type="int16", unit="°C", scale=.01),
+        dict(offset=1, key="door", type="bit", bit=0),
+        dict(offset=1, key="leak", type="bit", bit=1),
+    ])
+
+
+class DocumentTests(unittest.TestCase):
+    def test_positions_must_be_unique_even_for_different_mqtt_keys(self):
+        group = series()
+        group.fields[0].position = "TT01"
+        group.fields[1].position = "tt01"
+        with self.assertRaisesRegex(st.StructureError, "Повтор позиции"):
+            review.expand([group])
+
+    def test_extract(self):
+        from docx import Document
+        from openpyxl import Workbook
+
+        text = "0x0102 датчик"
+        self.assertEqual(extract("map.txt", text.encode()), text)
+        doc = Document()
+        doc.add_paragraph("Шкаф")
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = text
+        buf = io.BytesIO()
+        doc.save(buf)
+        self.assertEqual(extract("map.docx", buf.getvalue()), "Шкаф\n" + text)
+        wb = Workbook()
+        wb.active.append([text])
+        buf = io.BytesIO()
+        wb.save(buf)
+        self.assertEqual(extract("map.xlsx", buf.getvalue()), text)
+        for file in ("broken.pdf", "empty.txt", "map.yaml", "broken.docx", "broken.xlsx"):
+            with self.assertRaises(HTTPException):
+                extract(file, b"")
+
+    def test_reject_malformed_reply(self):
+        with patch("map_documents.settings", return_value=("fake", "test")), patch("httpx.post") as post:
+            post.return_value.json.return_value = {"choices": [
+                {"finish_reason": "stop", "message": {"content": '{"groups":[{"fields":[[0]]}]}'}}
+            ]}
+            with self.assertRaises(HTTPException) as exc:
+                recognize("test")
+            self.assertEqual(exc.exception.status_code, 422)
+
+    def test_check_offsets_and_bits(self):
+        self.assertEqual(list(review.expand([series()])), ["CC01", "CC02"])
+        for attr, value in (("step", 1), ("start", 65535)):
+            with self.assertRaises(st.StructureError):
+                review.expand([series().model_copy(update={attr: value})])
+        group = series()
+        group.fields[2].bit = 0
+        with self.assertRaises(st.StructureError):
+            review.expand([group])
+
+
+DSN = os.getenv("MAP_TEST_DATABASE_URL")
+
+
+@unittest.skipUnless(DSN, "dedicated map test database required")
+class ReviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from service.templates import seed_demo
+        seed_demo(DSN)
+
+    def test_full_portable_map_and_topic_conflict_rollback(self):
+        with patch.object(rooms.db, "DATABASE_URL", DSN):
+            room = None
+            for kind in ("enterprise", "plant", "workshop", "room"):
+                room = st.create_location(DSN, room, uuid4().hex[:8], kind, kind)["id"]
+            original = load_map((Path(__file__).parent / "fixtures/cr110.yaml").read_bytes())
+            draft = review.Draft(room_id=room, groups=original.groups)
+            preview = review.preview(draft)
+            self.assertEqual(len(preview["rows"]), 20)
+            self.assertEqual(sum(r["points"] for r in preview["rows"]), 138)
+            selected = review.Selection(**draft.model_dump(), token=preview["token"],
+                                        selected=[r["name"] for r in preview["rows"]])
+            with patch.dict(os.environ, SCADA_TOPIC_TEMPLATE="fixed/{cabinet}"):
+                with self.assertRaises(HTTPException) as error:
+                    review.apply(selected)
+                self.assertIn("Общая тема MQTT", error.exception.detail)
+            self.assertEqual(review.preview(draft), preview)
+            review.apply(selected)
+            self.assertEqual({row["status"] for row in review.preview(draft)["rows"]}, {"same"})
+
+    def test_diff_cutover_noop_and_stale_selection(self):
+        with patch.object(rooms.db, "DATABASE_URL", DSN):
+            root = rooms.structure_add(rooms.LocationIn(code=uuid4().hex, name="Завод", type="enterprise"))
+            parent = root
+            for kind in ("plant", "workshop", "room"):
+                parent = rooms.structure_add(rooms.LocationIn(code=uuid4().hex[:8], name=kind, type=kind,
+                                                             parent_id=parent["id"]))
+            rid = parent["id"]
+
+            def cabinets():
+                node = next(n for n in st.structure_tree(DSN) if n["id"] == root["id"])
+                while node["id"] != rid:
+                    node, = node["children"]
+                return node["children"]
+
+            draft = review.Draft(room_id=rid, groups=[series()])
+            draft.groups[0].fields[0].position = "TT01"
+            token = review.preview(draft)["token"]
+            self.assertEqual(cabinets(), [])
+            first = review.Selection(**draft.model_dump(), selected=["CC01", "CC02"], token=token)
+            review.apply(first)
+            with self.assertRaises(HTTPException) as stale:
+                review.apply(first)
+            self.assertEqual(stale.exception.status_code, 409)
+            self.assertEqual([r["status"] for r in review.preview(draft)["rows"]], ["same", "same"])
+            by_name = {c["name"]: c for c in cabinets()}
+            a = by_name["CC01"]["instances"][0]
+            b = by_name["CC02"]["instances"][0]
+            self.assertEqual(a["template_id"], b["template_id"])
+            changed = review.Draft(room_id=rid, groups=[series(count=1, start=320)])
+            changed.groups[0].fields[0].position = "TT01"
+            old = review.preview(changed)
+            eui = uuid4().hex[:16]
+            st.bind_device(DSN, eui, "demo", 1, a["id"], "low_first", 4)
+            selected = review.Selection(**changed.model_dump(), token=old["token"], selected=["CC01"])
+            with self.assertRaises(HTTPException):
+                review.apply(selected)
+            current = review.preview(changed)
+            self.assertEqual([r["status"] for r in current["rows"]], ["changed", "absent"])
+            self.assertEqual(current["rows"][0]["settings"], 1)
+            selected.token = current["token"]
+            review.apply(selected)
+            saved = {c["name"]: c["instances"][0] for c in cabinets()}
+            self.assertEqual(saved["CC02"], b)
+            self.assertNotEqual(saved["CC01"]["id"], a["id"])
+            self.assertEqual(saved["CC01"]["base_address"], 320)
+            self.assertEqual(saved["CC01"]["settings"][0]["device_eui"], eui)
+            self.assertEqual(saved["CC01"]["settings"][0]["word_order"], "low_first")
+            changed.groups[0].fields.pop()
+            self.assertEqual(review.preview(changed)["rows"][0]["status"], "conflict")

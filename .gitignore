@@ -3,6 +3,8 @@
 __pycache__/
 *.pyc
 /.env
+lm_key.txt
+/map-service/.env
 /data/
 
 # Поставка (scripts/make-dist.sh)
