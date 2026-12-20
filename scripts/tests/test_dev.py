@@ -1,54 +1,49 @@
-"""First and repeated development starts without a Docker daemon."""
+"""Проверки реальной конфигурации Compose без запуска Docker Engine."""
+import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 
 
+ROOT = Path(__file__).resolve().parents[2]
+PASSWORDS = ("POSTGRES_PASSWORD", "CHIRPSTACK_DB_PASSWORD", "EVENTS_DB_PASSWORD", "TELEMETRY_DB_PASSWORD")
+
+
 class DevTests(unittest.TestCase):
-    def setUp(self):
-        work = tempfile.TemporaryDirectory()
-        self.addCleanup(work.cleanup)
-        self.root = Path(work.name)
-        scripts = self.root / "scripts"
-        scripts.mkdir()
-        for name in ("dev.sh", "env.example"):
-            shutil.copy(Path(__file__).resolve().parents[1] / name, scripts)
-        docker = self.root / "docker"
-        docker.write_text("""#!/bin/bash
-set -eu
-[[ -z ${COMPOSE_PROJECT_NAME-} && -z ${COMPOSE_PROFILES-} && -z ${COMPOSE_FILE-} ]]
-echo "$*" >> calls
-""")
-        docker.chmod(0o700)
+    def config(self, work):
+        return subprocess.run(
+            ["docker", "compose", "--profile", "*", "config", "--format", "json"],
+            cwd=work, env=dict(PATH=os.environ["PATH"], HOME=str(work)), capture_output=True, text=True,
+        )
 
-    def start_dev(self, check=True):
-        env = dict(PATH=f"{self.root}:{os.environ['PATH']}", COMPOSE_PROJECT_NAME="other",
-                   COMPOSE_PROFILES="scada", COMPOSE_FILE="other.yml")
-        return subprocess.run([self.root / "scripts/dev.sh"], cwd=self.root, env=env,
-                              check=check, capture_output=True, text=True)
-
-    def test_local_settings_survive_repeated_start(self):
-        self.start_dev()
-        config = self.root / ".env"
-        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
-        original = config.read_text()
-        self.assertIn("COMPOSE_PROFILES=\n", original)
-        self.assertIn("COMPOSE_PROJECT_NAME=sibur-dev-", original)
-        self.assertNotIn("GENERATE_ON_INSTALL", original)
-        passwords = {line.split("=", 1)[1] for line in original.splitlines()
-                     if "_PASSWORD=" in line and len(line.split("=", 1)[1]) == 48}
-        self.assertEqual(len(passwords), 4)
-        self.start_dev()
-        self.assertEqual(config.read_text(), original)
-        calls = (self.root / "calls").read_text().splitlines()
-        self.assertIn("build pult worker", calls[0])
-        self.assertIn("up -d --no-build --wait", calls[1])
-
-    def test_missing_settings_with_persistent_state(self):
-        (self.root / "data/postgres").mkdir(parents=True)
-        self.assertNotEqual(self.start_dev(check=False).returncode, 0)
-        self.assertFalse((self.root / ".env").exists())
-        self.assertFalse((self.root / "calls").exists())
+    def test_explicit_settings_and_builds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for name in ("docker-compose.yml", "docker-compose.override.yml"):
+                (work / name).write_bytes((ROOT / name).read_bytes())
+            template = (ROOT / ".env.example").read_text()
+            self.assertNotIn("COMPOSE_PROJECT_NAME=", template)
+            self.assertIn("COMPOSE_PROFILES=\n", template)
+            settings = template
+            for key in PASSWORDS:
+                self.assertIn(f"{key}=\n", template)
+                settings = settings.replace(f"{key}=\n", f"{key}=example123\n")
+            for key in PASSWORDS:
+                (work / ".env").write_text(settings.replace(f"{key}=example123\n", f"{key}=\n"))
+                result = self.config(work)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+            (work / ".env").write_text(settings)
+            result = self.config(work)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            services = json.loads(result.stdout)["services"]
+            self.assertEqual({name for name, spec in services.items() if "build" in spec}, {"worker", "pult"})
+            self.assertEqual(services["pult"]["build"]["dockerfile"], "pult/Dockerfile")
+            self.assertEqual(Path(services["worker"]["build"]["context"]), work / "transform_service")
+            for name in ("server-init", "gateway-issuer", "pult-init"):
+                self.assertEqual(services[name]["image"], services["pult"]["image"])
+            for name in ("scada-publisher", "vertica-publisher"):
+                self.assertEqual(services[name]["image"], services["worker"]["image"])
+            self.assertEqual((work / ".env").read_text(), settings)

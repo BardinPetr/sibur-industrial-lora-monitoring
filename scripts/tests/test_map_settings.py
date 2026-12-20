@@ -22,6 +22,13 @@ class MapSettingsTest(unittest.TestCase):
             spec = json.loads(subprocess.check_output(cmd, env=env, cwd=work))
             service = spec["services"]["recognize"]
             self.assertFalse(service.get("volumes"))
+            self.assertNotIn("build", service)
+            dev = json.loads(subprocess.check_output(
+                ["docker", "compose", "--env-file", os.devnull, "config", "--format", "json"],
+                cwd=ROOT, env=env, text=True))
+            build = dev["services"]["recognize"]["build"]
+            self.assertEqual(Path(build["context"]), ROOT.parent)
+            self.assertEqual(build["dockerfile"], "map-service/Dockerfile")
             for name, value in variables.items():
                 self.assertEqual(service["environment"][name], value)
                 missing = env.copy()

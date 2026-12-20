@@ -5,11 +5,5 @@ if (( $# )); then
   exit 2
 fi
 cd "$(dirname "$0")"
-docker compose config -q
-if [[ -f image.tar ]]; then
-  docker image load -i image.tar
-else
-  docker build -t sibur-map:local -f Dockerfile ..
-fi
 docker compose up -d --wait --no-build --pull never --wait-timeout 60
 echo "Откройте http://$(docker compose port recognize 18082)/"

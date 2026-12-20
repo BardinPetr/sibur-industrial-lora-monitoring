@@ -16,20 +16,20 @@ class StorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "data/chirpstack").mkdir(parents=True)
-            (root / "ip").write_text("#!/bin/sh\necho '1: lo inet 127.0.0.1/8'\n")
-            (root / "ip").chmod(0o700)
             cli = root / "docker"
             cli.write_text(r"""#!/usr/bin/env bash
 set -eu
 case "$1" in
-    inspect) printf '%s\t%s\n' "$PWD/data/chirpstack" /etc/chirpstack ;;
+    inspect)
+        [[ "$3" == *'%s\t%s\n'* ]]
+        printf '%s\t%s\n' "$PWD/data/chirpstack" /etc/chirpstack ;;
     exec) [[ "$*" == "exec -w / old stat -Lc %d:%i /etc/chirpstack" ]]; echo "$RUNNING_MOUNT" ;;
     compose)
-        shift 5
+        shift
         case "$1" in
-            config) if [[ "$2" == --environment ]]; then cat .env; fi ;;
+            config) printf 'worker\nscada-publisher\n' ;;
             ps) if [[ "$2" == --status ]]; then echo old; fi ;;
-            --profile) exit 0 ;;
+            --profile) echo "$*" >> stop.args ;;
             up) echo "$*" > up.args ;;
             *) exit 99 ;;
         esac ;;
@@ -38,13 +38,13 @@ esac
 """)
             cli.chmod(0o700)
             start = shutil.copy(ROOT / "scripts/start.sh", root)
-            shutil.copy(ROOT / "scripts/env.example", root)
-            (root / ".env").write_text((root / "env.example").read_text().replace("GENERATE_ON_INSTALL", "test"))
+            (root / ".env").write_text("COMPOSE_PROFILES=\n")
             mount = (root / "data/chirpstack").stat()
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
                        RUNNING_MOUNT=f"{mount.st_dev}:{mount.st_ino}")
             subprocess.check_output([start], env=env)
             self.assertNotIn("--force-recreate", (root / "up.args").read_text())
+            self.assertEqual((root / "stop.args").read_text().splitlines(), ["--profile * stop vertica-publisher"])
             (root / "data").rename(root / "previous")
             (root / "data/chirpstack").mkdir(parents=True)
             subprocess.check_output([start], env=env)
@@ -53,9 +53,10 @@ esac
 
     def test_compose_keeps_state_in_local_data(self):
         config = json.loads(subprocess.check_output([
-            "docker", "compose", "--env-file", "scripts/env.example",
+            "docker", "compose", "--env-file", ".env.example",
             "-f", "docker-compose.yml", "--profile", "*", "config", "--format", "json",
-        ], cwd=ROOT))
+        ], cwd=ROOT, env=dict(PATH=os.environ["PATH"], POSTGRES_PASSWORD="test",
+                              CHIRPSTACK_DB_PASSWORD="test", TELEMETRY_DB_PASSWORD="test", EVENTS_DB_PASSWORD="test")))
         self.assertFalse(config.get("volumes"))
         targets = set()
         for service, spec in config["services"].items():
@@ -80,9 +81,7 @@ esac
             cli = root / "docker"
             cli.write_text("""#!/bin/sh
 case "$1 $2" in
-    'compose version'|'load -i') exit 0 ;;
-    'compose config') echo --environment ;;
-    'compose up') echo --wait-timeout ;;
+    'load -i') exit 0 ;;
     *) exit 99 ;;
 esac
 """)
@@ -96,13 +95,20 @@ esac
                 (base / "transform_service/service").mkdir(parents=True)
                 (base / "transform_service/service/schema.sql").touch()
                 (base / "images.txt").touch()
-                shutil.copy(ROOT / "scripts/env.example", base)
+                shutil.copy(ROOT / ".env.example", base)
                 (base / "SHA256SUMS").write_bytes(subprocess.check_output(
-                    ["sha256sum", "env.example"], cwd=base))
+                    ["sha256sum", ".env.example"], cwd=base))
                 install = [shutil.copy(ROOT / "scripts/install.sh", base), "127.0.0.1"]
                 subprocess.check_output(install, cwd=base, env=env)
                 settings = base / ".env"
                 original = settings.read_text()
+                values = dict(line.split("=", 1) for line in original.splitlines() if line and not line.startswith("#"))
+                self.assertEqual(values["MQTT_SERVER_NAME"], "127.0.0.1")
+                self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+                passwords = {values[key] for key in ("POSTGRES_PASSWORD", "CHIRPSTACK_DB_PASSWORD",
+                                                     "EVENTS_DB_PASSWORD", "TELEMETRY_DB_PASSWORD")}
+                self.assertEqual(len(passwords), 4)
+                self.assertTrue(all(len(password) == 48 for password in passwords))
                 projects.add(next(x for x in original.splitlines() if x.startswith("COMPOSE_PROJECT_NAME=")))
                 (base / "data/saved").touch()
                 subprocess.check_output(install, cwd=base, env=env)

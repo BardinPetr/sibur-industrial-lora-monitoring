@@ -148,7 +148,6 @@ services:
 
   pult:
     <<: *pult
-    build: {context: ., dockerfile: pult/Dockerfile}
     restart: unless-stopped
     depends_on:
       pult-init: {condition: service_completed_successfully}
@@ -179,7 +178,6 @@ services:
 
   worker:
     <<: *transform
-    build: ./transform_service
     depends_on:
       server-init: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
@@ -204,7 +202,6 @@ services:
     <<: *transform
     profiles: [scada]
     volumes: [./config/scada:/ca:ro]
-    extra_hosts: ["host.docker.internal:host-gateway"]
     command: [python, -m, service, publish-scada]
     environment:
       <<: *app-env
@@ -224,7 +221,6 @@ services:
   vertica-publisher:
     <<: *transform
     profiles: [vertica]
-    extra_hosts: ["host.docker.internal:host-gateway"]
     command: [python, -m, service, publish-vertica]
     environment:
       <<: *app-env

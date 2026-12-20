@@ -86,7 +86,7 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
     {file && <div className="msg ok" role="status">{sim ? <>
       {room && <div>Помещение симулятора — <b>{room}</b>.</div>}
       Остановите прежний симулятор (Ctrl+C). Запустите новый архив из корня репозитория.
-      <code className="kit-command">./scripts/run-local-bs.sh ~/Downloads/{file}</code>
+      <code className="kit-command">python3 -m emulator.run_bundle ~/Downloads/{file}</code>
     </> : <>Перенесите {file} на станцию. Распакуйте в /opt и откройте README.txt. Адрес для Packet Forwarder — 127.0.0.1, оба порта — 1700.</>}</div>}
   </section>
 }

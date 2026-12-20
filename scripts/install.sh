@@ -1,63 +1,51 @@
 #!/usr/bin/env bash
-# First installation on the target Linux host. Never reads the build machine's .env.
+# Один раз на новую поставку. Повторная установка сохраняет .env и data/.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
 fail() { echo "$*" >&2; exit 1; }
 
 if [[ -f .env ]]; then
-  # Repeating the original install command must not rotate credentials.
-  if (( $# > 2 )) || { (( $# >= 1 )) && ! grep -Fxq "MQTT_TLS_BIND=$1" .env; } ||
-     { (( $# == 2 )) && ! grep -Fxq "MQTT_SERVER_NAME=$2" .env; }; then
-    fail 'В .env уже указан другой адрес. Проверьте MQTT_TLS_BIND и MQTT_SERVER_NAME или повторите ./install.sh без аргументов.'
-  fi
+  [[ $# -le 2 ]] || fail 'Использование: ./install.sh [IPv4 [DNS]]'
+  if (( $# >= 1 )); then grep -Fxq "MQTT_TLS_BIND=$1" .env || fail 'Проверьте MQTT_TLS_BIND в .env.'; fi
+  if (( $# == 2 )); then grep -Fxq "MQTT_SERVER_NAME=$2" .env || fail 'Проверьте MQTT_SERVER_NAME в .env.'; fi
   echo 'Сохраняю существующий .env.'
 else
-  if [[ -d data ]] && [[ -n $(find data -mindepth 1 -maxdepth 1 -print -quit) ]]; then
-    fail 'В этой папке есть data/ с данными, но нет .env с паролями. Восстановите .env из копии или распакуйте новую установку в пустую папку.'
-  fi
-  [[ $# == 1 || $# == 2 ]] || fail 'Укажите IPv4 этого сервера в сети БС и при необходимости его DNS-имя. Пример: ./install.sh 10.42.0.15'
-  bind=$1
-  name=${2:-$bind}
-  [[ $bind =~ ^[0-9]+(\.[0-9]+){3}$ ]] || fail 'Укажите IPv4 сервера без маски и порта.'
-  ip -o -4 addr show | awk -v ip="$bind" 'split($4,a,"/") && a[1]==ip {found=1} END {exit !found}' ||
-    fail "Адрес $bind не назначен этому серверу. Проверьте адреса командой ip -br -4 addr."
-  [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ ]] ||
-    fail 'Вторым аргументом укажите имя сервера без протокола и порта.'
+  [[ ! -d data || -z $(find data -mindepth 1 -maxdepth 1 -print -quit) ]] ||
+    fail 'В data/ есть данные. Восстановите .env из резервной копии этой установки.'
+  [[ $# == 1 || $# == 2 ]] || fail 'Укажите IPv4 сервера в сети БС и при необходимости DNS. Пример: ./install.sh 10.42.0.15'
+  address=$1
+  host=${2:-$address}
+  ip -o -4 addr show | awk -v ip="$address" 'split($4,a,"/") && a[1]==ip {found=1} END {exit !found}' ||
+    fail "Адрес $address не назначен этому серверу. Проверьте ip -br -4 addr."
+  [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$ ]] || fail 'Укажите имя сервера без протокола и порта.'
 fi
 
-docker compose version
-docker compose config --help | grep -q -- '--environment' || fail 'Обновите Docker Compose. Нужна поддержка config --environment.'
-docker compose up --help | grep -q -- '--wait-timeout' || fail 'Обновите Docker Compose. Нужна поддержка up --wait-timeout.'
 sha256sum -c SHA256SUMS --quiet
-# tar honours the user's umask. Only the shipped, non-secret files below
-# need to be readable by the service accounts inside the containers.
-chmod a+rx config/postgresql/initdb config/postgresql/initdb/00{1-extensions,2-roles,3-chirpstack_as,4-telemetry}.sh
-chmod a+rx config/mosquitto
+# Файлы должны читаться службами и после распаковки с umask 077.
+chmod a+rx config/postgresql/initdb config/postgresql/initdb/*.sh config/mosquitto
 chmod a+r config/mosquitto/{acl,mosquitto.conf} transform_service/service/schema.sql
 docker load -i images.tar
 while read -r tag id; do
-  [[ "$(docker image inspect "$tag" --format '{{.Id}}')" == "$id" ]] ||
-    fail "Образ не совпадает с поставкой: $tag"
+  [[ $(docker image inspect --format '{{.Id}}' "$tag") == "$id" ]] || fail "Образ не совпадает с поставкой: $tag"
 done < images.txt
 
 mkdir -p data config/scada
 if [[ ! -e .env ]]; then
+  # У разных установок имя каталога одинаковое. Разделяем их проекты в Docker.
+  secret() { od -An -N "$1" -tx1 /dev/urandom | tr -d ' \n'; }
   tmp=$(mktemp .env.XXXXXX)
   trap 'rm -f "$tmp"' EXIT
-  while IFS= read -r line; do
-    case "$line" in
-      MQTT_TLS_BIND=*) printf 'MQTT_TLS_BIND=%s\n' "$bind" ;;
-      MQTT_SERVER_NAME=*) printf 'MQTT_SERVER_NAME=%s\n' "$name" ;;
-      COMPOSE_PROJECT_NAME=*) printf 'COMPOSE_PROJECT_NAME=sibur-core-%s\n' "$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" ;;
-      *_PASSWORD=GENERATE_ON_INSTALL)
-        value=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-        printf '%s=%s\n' "${line%%=*}" "$value" ;;
-      *) printf '%s\n' "$line" ;;
-    esac
-  done < env.example > "$tmp"
+  echo "COMPOSE_PROJECT_NAME=sibur-core-$(secret 6)" > "$tmp"
+  sed -f - .env.example >> "$tmp" <<EOF
+s/^MQTT_TLS_BIND=.*/MQTT_TLS_BIND=$address/
+s/^MQTT_SERVER_NAME=.*/MQTT_SERVER_NAME=$host/
+s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(secret 24)/
+s/^CHIRPSTACK_DB_PASSWORD=$/CHIRPSTACK_DB_PASSWORD=$(secret 24)/
+s/^EVENTS_DB_PASSWORD=$/EVENTS_DB_PASSWORD=$(secret 24)/
+s/^TELEMETRY_DB_PASSWORD=$/TELEMETRY_DB_PASSWORD=$(secret 24)/
+EOF
   ln "$tmp" .env
-  echo 'Создан .env. Отправка показаний отключена. При необходимости заполните раздел «ПЛОЩАДКА».'
+  echo 'Создан .env. Отправка показаний отключена.'
 fi
-echo "Данные сервера — $PWD/data/"
-echo 'Образы загружены. Проверка настроек без запуска — ./start.sh --check. Запуск — ./start.sh'
+echo 'Образы загружены. Проверьте .env и выполните ./start.sh.'
