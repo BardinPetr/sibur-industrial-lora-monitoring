@@ -15,10 +15,13 @@ esac
 mkdir -p dist
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-release="dist/sibur-core-$(date +%Y%m%d-%H%M%S)"
+version=$(date +%Y%m%d-%H%M%S)
+release="dist/sibur-core-$version"
 dest="$stage/sibur-core"
 mkdir -p "$dest/transform_service/service" "$dest/config/scada"
-compose=(docker compose --env-file scripts/env.example -f docker-compose.yml --profile '*')
+# A new delivery must not replace the :local images of a different installation.
+sed -E "s|^(  image: sibur-[a-z]+):local$|\\1:$version|" docker-compose.yml > "$stage/build.yml"
+compose=(docker compose --project-directory "$PWD" --env-file scripts/env.example -f "$stage/build.yml" --profile '*')
 "${compose[@]}" config -q
 "${compose[@]}" pull --policy "$policy" postgres redis mosquitto chirpstack chirpstack-rest-api
 "${compose[@]}" build "${build[@]}" worker pult
@@ -34,7 +37,7 @@ done > "$dest/images.txt"
 docker image save -o "$dest/images.tar" "${images[@]}"
 
 # Exclude source builds and the local demo host alias. Keep site variables unexpanded.
-sed -e '/^    build: /d' -e '/^    extra_hosts: .*host.docker.internal:host-gateway/d' docker-compose.yml > "$dest/docker-compose.yml"
+sed -e '/^    build: /d' -e '/^    extra_hosts: .*host.docker.internal:host-gateway/d' "$stage/build.yml" > "$dest/docker-compose.yml"
 mkdir -p "$dest/config"/{chirpstack,mosquitto,postgresql/initdb}
 cp config/chirpstack/{chirpstack,region_ru864}.toml "$dest/config/chirpstack/"
 cp config/mosquitto/{acl,mosquitto.conf} "$dest/config/mosquitto/"

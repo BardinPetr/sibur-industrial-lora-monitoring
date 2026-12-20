@@ -1,5 +1,3 @@
-name: sibur-stand
-
 x-app-env: &app-env
   DATABASE_URL: postgresql://telemetry:${TELEMETRY_DB_PASSWORD:?}@postgres:5432/chirpstack
   REDIS_URL: redis://redis:6379/0
@@ -34,9 +32,10 @@ services:
       MQTT_SERVER_NAME: ${MQTT_SERVER_NAME:?}
     volumes:
       - ./config/chirpstack:/templates:ro
-      - authority:/authority
-      - broker-tls:/broker
-      - chirpstack-config:/generated
+      - ./data/authority:/authority
+      - ./data/broker-tls:/broker
+      - ./data/chirpstack:/generated
+      - ./data/worker:/worker
 
   gateway-issuer:
     <<: *pult
@@ -49,7 +48,9 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    volumes: [authority:/authority:ro, issuer-socket:/run/issuer]
+    volumes:
+      - ./data/authority:/authority:ro
+      - ./data/issuer:/run/issuer
     healthcheck:
       test: [CMD-SHELL, test -S /run/issuer/gateway.sock]
       interval: 3s
@@ -65,7 +66,10 @@ services:
       - "${MQTT_TLS_BIND:?}:${MQTT_TLS_PORT:?}:8883"
     volumes:
       - ./config/mosquitto:/mosquitto/config:ro
-      - broker-tls:/run/broker:ro
+      - ./data/broker-tls:/run/broker:ro
+      # The image declares both paths as VOLUME, even with broker persistence off.
+      - ./data/mosquitto/data:/mosquitto/data
+      - ./data/mosquitto/log:/mosquitto/log
     healthcheck:
       test: [CMD, mosquitto_pub, -h, "127.0.0.1", -t, _health, -n]
       interval: 5s
@@ -85,7 +89,7 @@ services:
     volumes:
       - ./config/postgresql/initdb:/docker-entrypoint-initdb.d:ro
       - ./transform_service/service/schema.sql:/telemetry-schema.sql:ro
-      - postgresqldata:/var/lib/postgresql/data
+      - ./data/postgres:/var/lib/postgresql/data
     ports:
       - "127.0.0.1:${POSTGRES_PORT}:5432"
     healthcheck:
@@ -98,7 +102,7 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     command: redis-server --save 300 1 --save 60 100 --appendonly no
-    volumes: [redisdata:/data]
+    volumes: [./data/redis:/data]
     healthcheck:
       test: [CMD, redis-cli, ping]
       interval: 5s
@@ -109,7 +113,7 @@ services:
     image: chirpstack/chirpstack:4
     command: -c /etc/chirpstack
     restart: unless-stopped
-    volumes: [chirpstack-config:/etc/chirpstack:ro]
+    volumes: [./data/chirpstack:/etc/chirpstack:ro]
     depends_on:
       postgres: {condition: service_healthy}
       mosquitto: {condition: service_healthy}
@@ -139,7 +143,7 @@ services:
       CHIRPSTACK_ADMIN_USER: ${CHIRPSTACK_ADMIN_USER}
       CHIRPSTACK_ADMIN_PASSWORD: ${CHIRPSTACK_ADMIN_PASSWORD}
       CHIRPSTACK_TOKEN: ${CHIRPSTACK_TOKEN:-}
-    volumes: [./secrets:/credentials]
+    volumes: [./data/secrets:/credentials]
 
   pult:
     <<: *pult
@@ -160,7 +164,9 @@ services:
       MQTT_TLS_BIND: ${MQTT_TLS_BIND:?}
       WEB_BIND: ${WEB_BIND:?}
       MQTT_HOST: mosquitto
-    volumes: [./secrets:/credentials:ro, issuer-socket:/run/issuer:ro]
+    volumes:
+      - ./data/secrets:/credentials:ro
+      - ./data/issuer:/run/issuer:ro
     ports:
       - "${WEB_BIND}:${PULT_PORT}:8080"
     healthcheck:
@@ -173,6 +179,7 @@ services:
     <<: *transform
     build: ./transform_service
     depends_on:
+      server-init: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
       mosquitto: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -182,7 +189,7 @@ services:
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID}
       TEMPLATE_BACKEND: postgres
       OUTPUT_DIR: /data
-    volumes: [decoded_data:/data]
+    volumes: [./data/worker:/data]
     mem_limit: 512m
     healthcheck:
       test: [CMD-SHELL, test -s /tmp/sibur-transform-ready]
@@ -223,15 +230,3 @@ services:
       VERTICA_KAFKA_TOPIC: ${VERTICA_KAFKA_TOPIC}
       VERTICA_PUBLISH_INTERVAL: ${VERTICA_PUBLISH_INTERVAL}
       VERTICA_METADATA_REFRESH_INTERVAL: ${VERTICA_METADATA_REFRESH_INTERVAL:-60}
-
-volumes:
-  postgresqldata:
-    name: ${POSTGRES_VOLUME}
-  redisdata:
-    name: ${REDIS_VOLUME}
-  decoded_data:
-    name: ${DECODED_VOLUME}
-  authority:
-  issuer-socket:
-  broker-tls:
-  chirpstack-config:

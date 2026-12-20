@@ -15,7 +15,7 @@ ChirpStack и стенд — в `emulator/` (отдельная зона отв�
 | `CHIRPSTACK_API` | gRPC API Чирпа (тот же порт, что веб, :8080) | `chirpstack:8080` |
 | `DATABASE_URL` | Postgres с базой Чирпа (оттуда читаем измерения) | `postgresql://telemetry:telemetry@postgres:5432/chirpstack` |
 | `MQTT_HOST` / `MQTT_PORT` | брокер с событиями устройств | `mosquitto` / `1883` |
-| `CHIRPSTACK_TOKEN` | API-ключ (галочка Is admin) | файл `../secrets/api_token.txt` |
+| `CHIRPSTACK_TOKEN` | API-ключ (галочка Is admin) | файл `../data/secrets/api_token.txt` |
 
 Без ChirpStack бэкенд тоже стартует — в шапке пульта будут красные бейджи,
 а UI можно разрабатывать как обычно.
@@ -27,7 +27,7 @@ docker network create sibur-stand   # если сети ещё нет — её �
 docker compose up -d --build        # → http://localhost:8081
 ```
 
-API-ключ: compose монтирует файл `../secrets/api_token.txt`. Если у тебя его нет —
+API-ключ: compose монтирует файл `../data/secrets/api_token.txt`. Если у тебя его нет —
 создай рядом с compose файл `.env` со строкой `CHIRPSTACK_TOKEN=<ключ>` и перезапусти
 `docker compose up -d`.
 

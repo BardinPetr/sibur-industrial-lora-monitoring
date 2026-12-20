@@ -19,4 +19,5 @@
 **/dist
 **/.env
 **/secrets
+data/
 .local-archive

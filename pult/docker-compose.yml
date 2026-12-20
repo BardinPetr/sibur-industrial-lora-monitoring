@@ -17,9 +17,9 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
       - CHIRPSTACK_TOKEN=${CHIRPSTACK_TOKEN:-}
     volumes:
-      # API-ключ в ../secrets/api_token.txt
+      # API-ключ в ../data/secrets/api_token.txt
       # или задайте CHIRPSTACK_TOKEN в .env (см. README)
-      - ../secrets:/app/research:ro
+      - ../data/secrets:/app/research:ro
     ports:
       - "8081:8080"
     networks:

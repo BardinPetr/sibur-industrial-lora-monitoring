@@ -34,6 +34,9 @@ def certificate(folder, name, cn, extensions):
 
 
 def prepare():
+    # Bind mounts start out owned by root. The worker runs as 10001 without capabilities.
+    os.chown("/worker", 10001, 10001)
+    os.chmod("/worker", 0o700)
     # Keep CA private material outside the Mosquitto and ChirpStack mounts.
     secret = CA / "chirpstack.secret"
     if not secret.exists():
@@ -48,7 +51,7 @@ def prepare():
 
     if not (CA / "ca.key").exists():
         if (CA / "ca.crt").exists() or (TLS / "broker.crt").exists():
-            raise SystemExit("CA key missing. Restore the authority volume before starting.")
+            raise SystemExit("Нет ключа центра сертификации. Восстановите data/authority из резервной копии.")
         openssl("genrsa", "-out", CA / "ca.key", "3072")
     if not (CA / "ca.crt").exists():
         openssl("req", "-new", "-x509", "-key", CA / "ca.key", "-days", "3650",
@@ -134,7 +137,7 @@ def token():
                 break
             except grpc.RpcError as error:
                 if error.code() not in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED):
-                    raise SystemExit("ChirpStack login failed. Check administrator or provide secrets/api_token.txt.")
+                    raise SystemExit("ChirpStack login failed. Check administrator or provide data/secrets/api_token.txt.")
                 time.sleep(1)
         else:
             raise SystemExit("ChirpStack API unavailable")

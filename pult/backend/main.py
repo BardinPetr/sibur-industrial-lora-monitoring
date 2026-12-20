@@ -40,7 +40,7 @@ def cs() -> ChirpStackAPI:
     if not s.token:
         raise HTTPException(503, "Нет API-ключа ChirpStack. Открой http://localhost:8080 (admin/admin) → "
                                  "Network Server → API Keys → Add API key, поставь галку Is admin "
-                                 "и вставь ключ одной строкой в файл secrets/api_token.txt")
+                                 "и вставь ключ одной строкой в файл data/secrets/api_token.txt")
     if _cs is None or _cs_token != s.token:
         if _cs is not None:
             _cs.close()
