@@ -181,13 +181,14 @@ class ChirpStackAPI:
 
     def ensure_device(self, dev_eui: str, application_id: str, device_profile_id: str, name: str | None = None,
                       join_eui: str = "0000000000000000", tags: dict | None = None,
-                      variables: dict | None = None, description: str = "") -> bool:
+                      variables: dict | None = None, description: str = "", *, create_only: bool = False) -> bool:
         """Создаёт устройство или приводит существующее к заданным полям (в том же приложении).
         True — создано сейчас. Если устройство числится в другом приложении — ошибка: используйте move_device."""
         dev = api.Device(dev_eui=dev_eui, name=name or f"dev-{dev_eui}", application_id=application_id,
                          device_profile_id=device_profile_id, join_eui=join_eui, tags=tags or {},
                          variables=variables or {}, description=description)
-        cur = self.get_device(dev_eui)
+        # Simulator registration must not overwrite a concurrent manual registration.
+        cur = None if create_only else self.get_device(dev_eui)
         if cur is None:
             self._call(self.devices.Create, api.CreateDeviceRequest(device=dev))
             return True
@@ -234,14 +235,14 @@ class ChirpStackAPI:
         r = self._get(self.devices.GetKeys, api.GetDeviceKeysRequest(dev_eui=dev_eui))
         return r.device_keys if r else None
 
-    def set_otaa_keys(self, dev_eui: str, app_key: str, nwk_key: str | None = None):
+    def set_otaa_keys(self, dev_eui: str, app_key: str, nwk_key: str | None = None, *, create_only: bool = False):
         """OTAA-ключи. LoRaWAN 1.0.x: корневой AppKey лежит в поле nwk_key (так устроен ChirpStack v4),
         поэтому для 1.0.x передавайте только app_key. LoRaWAN 1.1: app_key и nwk_key — разные ключи."""
         if nwk_key is None:
             keys = api.DeviceKeys(dev_eui=dev_eui, nwk_key=app_key, app_key="0" * 32)
         else:
             keys = api.DeviceKeys(dev_eui=dev_eui, nwk_key=nwk_key, app_key=app_key)
-        if self.get_keys(dev_eui) is None:
+        if create_only or self.get_keys(dev_eui) is None:
             self._call(self.devices.CreateKeys, api.CreateDeviceKeysRequest(device_keys=keys))
         else:
             self._call(self.devices.UpdateKeys, api.UpdateDeviceKeysRequest(device_keys=keys))

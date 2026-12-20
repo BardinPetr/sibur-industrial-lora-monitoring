@@ -62,7 +62,8 @@ def download(client, eui, body):
         raise HTTPException(400, "Проверьте Gateway ID и архитектуру.")
     if body.simulator and not config["local"]:
         raise HTTPException(403, "Тестовые устройства доступны только на локальном сервере.")
-    if not client.get_gateway(eui):
+    gateway = client.get_gateway(eui)
+    if not gateway:
         raise HTTPException(404, "Сначала добавьте шлюз в ChirpStack.")
     if not issuing.acquire(blocking=False):
         raise HTTPException(409, "Уже готовится архив. Повторите через несколько секунд.")
@@ -72,7 +73,7 @@ def download(client, eui, body):
         headers = {}
         if body.simulator:
             from demo_devices import prepare
-            devices, room = prepare(client, eui)
+            devices, room = prepare(client, gateway.gateway.tenant_id)
             headers["X-Simulator-Room"] = room
         payload = build_bundle(eui, config["host"], config["port"], body.arch, certs, devices)
     finally:

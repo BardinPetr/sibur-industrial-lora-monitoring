@@ -46,7 +46,7 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
         <label><input type="radio" name="mode" checked={!sim} onChange={() => select(false)} disabled={busy} /> Базовая станция</label>
         <label><input type="radio" name="mode" checked={sim} onChange={() => select(true)} disabled={busy} /> Локальный симулятор</label>
       </div>}
-      {sim ? <p>Пульт дополнит структуру и подготовит два тестовых устройства. Если адреса CR110 уже заняты, симулятор получит отдельное помещение. Данные пойдут после запуска симулятора.</p>
+      {sim ? <p>Все БС этого стенда используют одну пару тестовых устройств. При смене БС остановите прежний симулятор и запустите новый архив. Карта и ключи устройств сохранятся.</p>
         : <>
           {config.local && <div className="warn">MQTT доступен только на этом компьютере. Для удалённой БС укажите адрес сервера в сети БС в MQTT_TLS_BIND и MQTT_SERVER_NAME до выпуска архива.</div>}
           <p>На БС выполните <code>uname -m</code> и выберите результат. В архиве будут программа для Linux, настройки, сертификаты и инструкция. Docker на БС не нужен.</p>
