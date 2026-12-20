@@ -24,7 +24,7 @@ marshaler="json"
     type="generic"
 
       [integration.mqtt.auth.generic]
-      servers=["tcp://157.22.196.227:1884"]
+      servers=["tcp://mosquitto:1883"]
       username=""
       password=""
       # servers=["ssl://mosquitto:8883"]

@@ -66,8 +66,8 @@ export default function Parameters() {
         <h2>Создать параметр</h2>
         <div className="form">
           <div className="field">
-            <label>Код (латиница)</label>
-            <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="temp_supply" />
+            <label>Позиция в теге</label>
+            <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Temp" />
           </div>
           <div className="field">
             <label>Название</label>
@@ -90,8 +90,8 @@ export default function Parameters() {
             <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="°C" />
           </div>
           <div className="field">
-            <label>output_key (тег для SCADA)</label>
-            <input value={outputKey} onChange={(e) => setOutputKey(e.target.value)} placeholder="temp_supply" />
+            <label>Ключ MQTT внутри object</label>
+            <input value={outputKey} onChange={(e) => setOutputKey(e.target.value)} placeholder="temperature" />
           </div>
           <button className="btn" disabled={busy || !code.trim() || !name.trim() || !outputKey.trim()} onClick={add}>
             Создать
@@ -99,7 +99,7 @@ export default function Parameters() {
         </div>
         <div className="hint">
           Если параметр с такими же ключами уже есть — будет переиспользован, дубли не плодятся.
-          output_key должен быть уникален в пределах шкафа.
+          В пределах объекта позиции и ключи MQTT должны быть уникальны.
         </div>
       </div>
 

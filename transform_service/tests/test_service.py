@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from service.core import (
-    JsonSink, TOPIC_PREFIX, Transformer, modbus_crc16, parse_vega_fragment,
+    JsonSink, TOPIC_PREFIX, Transformer, decode_chirpstack, modbus_crc16, parse_vega_fragment,
     run_starlark, words_from_chunk, Rejected,
 )
 from service.fixtures import LAYOUTS, MESSAGES, ROUTES
@@ -102,6 +102,18 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(records["demo-15"]["word_order"], "high_first")
         self.assertEqual(records["demo-17"]["data"]["pressure_mmhg"], 760.1)
         self.assertTrue(all(records["demo-24"]["data"].values()))
+
+    def test_chirpstack_keeps_display_name_separate_from_address(self):
+        event = {
+            "deduplicationId": "uplink-1", "time": "2026-12-03T11:51:53+00:00",
+            "deviceInfo": {"deviceName": "СИ-23, корпус 1, шкаф 04", "devEui": "0011223344556602"},
+            "object": {"reason": 13, "setting": 3, "words": [2350]},
+        }
+        topic = "application/1fb42970-0000-0000-0000-000000000000/device/0011223344556602/event/up"
+        self.assertEqual(decode_chirpstack(topic, event)["device_eui"], "0011223344556602")
+        event["deviceInfo"]["deviceName"] = "bad\nname"
+        with self.assertRaises(Rejected):
+            decode_chirpstack(topic, event)
 
     def test_chirpstack_uplink_uses_device_setting_and_words(self):
         source = MESSAGES[14]

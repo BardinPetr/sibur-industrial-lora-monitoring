@@ -3,11 +3,13 @@ import { api, StructureNode, Template } from '../api'
 
 const TYPE_LABELS: Record<string, string> = {
   enterprise: 'предприятие',
-  plant: 'завод/станция',
-  workshop: 'цех',
+  plant: 'производство',
+  workshop: 'титул',
   room: 'помещение',
   cabinet: 'шкаф',
 }
+const CHILD: Record<string, string> = { enterprise: 'plant', plant: 'workshop', workshop: 'room', room: 'cabinet' }
+const EXAMPLE: Record<string, string> = { plant: 'PIR', workshop: '4400', room: 'CR110', cabinet: 'CC01' }
 
 export default function Structure() {
   const [tree, setTree] = useState<StructureNode[]>([])
@@ -19,10 +21,10 @@ export default function Structure() {
 
   const [childCode, setChildCode] = useState('')
   const [childName, setChildName] = useState('')
-  const [childType, setChildType] = useState('cabinet')
+  const childType = selected && CHILD[selected.type]
   const [rootCode, setRootCode] = useState('')
   const [rootName, setRootName] = useState('')
-  const [rootType, setRootType] = useState('enterprise')
+
   const [renameValue, setRenameValue] = useState('')
   const [assignTemplate, setAssignTemplate] = useState<number | null>(null)
   const [assignBase, setAssignBase] = useState('0x0000')
@@ -67,9 +69,9 @@ export default function Structure() {
         parent?.id ?? null,
         parent ? childCode : rootCode,
         parent ? childName : rootName,
-        parent ? childType : rootType,
+        parent ? childType || 'cabinet' : 'enterprise',
       )
-      setSelected(created)
+      setSelected({ ...created, children: [], instances: [] })
       setChildCode(''); setChildName(''); setRootCode(''); setRootName('')
       return `Объект ${created.code} создан`
     })
@@ -78,7 +80,7 @@ export default function Structure() {
     run(async () => {
       if (!selected) return
       const updated = await api.renameLocation(selected.id, renameValue.trim())
-      setSelected(updated)
+      setSelected({ ...selected, name: updated.name })
       return `Переименовано в «${updated.name}»`
     })
 
@@ -125,7 +127,7 @@ export default function Structure() {
   const offsetX = (raw: number) => `0x${raw.toString(16).toUpperCase().padStart(4, '0')}`
 
   return (
-    <div className="data-grid">
+    <div className="data-grid structure-grid">
       <div>
         <div className="card">
           <h2>Дерево предприятия</h2>
@@ -139,7 +141,7 @@ export default function Structure() {
         </div>
 
         <div className="card">
-          <h2>Корневой объект (без родителя)</h2>
+          <h2>Новое предприятие</h2>
           <div className="form">
             <div className="field">
               <label>Код</label>
@@ -149,16 +151,8 @@ export default function Structure() {
               <label>Название</label>
               <input value={rootName} onChange={(e) => setRootName(e.target.value)} placeholder="АГХК" />
             </div>
-            <div className="field">
-              <label>Тип</label>
-              <select value={rootType} onChange={(e) => setRootType(e.target.value)}>
-                {Object.entries(TYPE_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>{label}</option>
-                ))}
-              </select>
-            </div>
             <button className="btn" disabled={busy || !rootCode.trim() || !rootName.trim()} onClick={() => addChild(null)}>
-              Создать корень
+              Создать предприятие
             </button>
           </div>
         </div>
@@ -185,6 +179,7 @@ export default function Structure() {
                 <button className="btn danger" disabled={busy} onClick={remove}>Удалить</button>
               </div>
 
+              {(selected.type === "cabinet" || selected.type === "room") && <>
               <h2 style={{ marginTop: 14 }}>Назначенные шаблоны</h2>
               <table>
                 <thead>
@@ -224,7 +219,7 @@ export default function Structure() {
                   <select value={assignTemplate ?? ''} onChange={(e) => setAssignTemplate(Number(e.target.value) || null)}>
                     <option value="">— выбери —</option>
                     {templates.map((t) => (
-                      <option key={t.id} value={t.id}>{t.code} ({t.slots.length} слотов, {t.words} слов)</option>
+                      <option key={t.id} value={t.id}>{t.code} v{t.version} ({t.slots.length} слотов, {t.words} слов)</option>
                     ))}
                   </select>
                 </div>
@@ -272,32 +267,25 @@ export default function Structure() {
                   </div>
                 </>
               )}
+              </>}
             </div>
 
-            <div className="card">
-              <h2>Добавить дочерний объект</h2>
+            {childType && <div className="card">
+              <h2>Добавить {TYPE_LABELS[childType]}</h2>
               <div className="form">
                 <div className="field">
                   <label>Код</label>
-                  <input value={childCode} onChange={(e) => setChildCode(e.target.value)} placeholder="CC15" />
+                  <input value={childCode} onChange={(e) => setChildCode(e.target.value)} placeholder={EXAMPLE[childType]} />
                 </div>
                 <div className="field">
                   <label>Название</label>
-                  <input value={childName} onChange={(e) => setChildName(e.target.value)} placeholder="Шкаф управления" />
-                </div>
-                <div className="field">
-                  <label>Тип</label>
-                  <select value={childType} onChange={(e) => setChildType(e.target.value)}>
-                    {Object.entries(TYPE_LABELS).map(([value, label]) => (
-                      <option key={value} value={value}>{label}</option>
-                    ))}
-                  </select>
+                  <input value={childName} onChange={(e) => setChildName(e.target.value)} placeholder={TYPE_LABELS[childType]} />
                 </div>
                 <button className="btn" disabled={busy || !childCode.trim() || !childName.trim()} onClick={() => addChild(selected)}>
                   Добавить внутрь {selected.code}
                 </button>
               </div>
-            </div>
+            </div>}
           </>
         )}
       </div>

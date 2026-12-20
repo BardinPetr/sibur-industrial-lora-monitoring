@@ -14,7 +14,10 @@ import re
 import psycopg
 from psycopg.types.json import Jsonb
 
-from map_import import _field_source
+if __package__:
+    from .map_import import _field_source, check_points, destinations
+else:
+    from map_import import _field_source, check_points, destinations
 
 LOCATION_TYPES = ("enterprise", "plant", "workshop", "room", "cabinet")
 RAW_TYPES = ("int16", "uint16", "uint32")
@@ -27,6 +30,15 @@ HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 
 class StructureError(ValueError):
     """Ошибочная конфигурация: текст показываем оператору как есть."""
+
+
+def ensure_location_index(dsn):
+    """Upgrade an existing volume once, before accepting edits to the tree."""
+    with psycopg.connect(dsn, connect_timeout=3) as conn:
+        if conn.execute("SELECT to_regclass('telemetry.location_code_key')").fetchone()[0]:
+            conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS location_sibling_code
+                            ON telemetry.location (COALESCE(parent_id, 0), lower(code))""")
+            conn.execute("ALTER TABLE telemetry.location DROP CONSTRAINT IF EXISTS location_code_key")
 
 
 def _width(raw_data_type: str) -> int:
@@ -54,7 +66,7 @@ def _check_output_key(value: str) -> str:
     if OUTPUT_KEY_RE.fullmatch(value) is None:
         raise StructureError(
             f"output_key {value!r}: латиница/цифры/подчёркивание, до 80 символов"
-            " (его читает SCADA как имя тега)"
+            " (ключ в объекте MQTT)"
         )
     return value
 
@@ -155,12 +167,15 @@ def create_location(dsn: str, parent_id, code: str, name: str, loc_type: str) ->
         raise StructureError(f"Тип объекта: один из {', '.join(LOCATION_TYPES)}")
     with psycopg.connect(dsn, connect_timeout=3) as conn:
         if parent_id is not None:
-            if not conn.execute(
-                "SELECT 1 FROM telemetry.location WHERE id = %s", (parent_id,)
-            ).fetchone():
+            parent = conn.execute(
+                "SELECT type::text FROM telemetry.location WHERE id = %s", (parent_id,)
+            ).fetchone()
+            if not parent:
                 raise StructureError("Родительский объект не найден")
-        else:
-            parent_id = None
+            if LOCATION_TYPES.index(loc_type) != LOCATION_TYPES.index(parent[0]) + 1:
+                raise StructureError("Порядок уровней — предприятие, производство, титул, помещение, шкаф")
+        elif loc_type != "enterprise":
+            raise StructureError("Сначала создайте предприятие")
         try:
             rows = _rows(conn.execute(
                 "INSERT INTO telemetry.location (parent_id, code, name, type)"
@@ -169,7 +184,7 @@ def create_location(dsn: str, parent_id, code: str, name: str, loc_type: str) ->
                 (parent_id, code, name, loc_type),
             ))
         except psycopg.errors.UniqueViolation:
-            raise StructureError(f"Объект с кодом {code!r} уже существует") from None
+            raise StructureError(f"На этом уровне уже есть объект с кодом {code!r}") from None
         return rows[0]
 
 
@@ -363,6 +378,7 @@ def assign_template(dsn, location_id, template_id, base_address) -> dict:
     if type(base_address) is not int or not 0 <= base_address <= 65535:
         raise StructureError("Базовый адрес — целое 0..65535")
     with psycopg.connect(dsn, connect_timeout=3) as conn:
+        conn.execute("LOCK TABLE telemetry.instance IN SHARE ROW EXCLUSIVE MODE")
         location = conn.execute(
             "SELECT code, name FROM telemetry.location WHERE id = %s", (location_id,)
         ).fetchone()
@@ -374,7 +390,7 @@ def assign_template(dsn, location_id, template_id, base_address) -> dict:
         if not template:
             raise StructureError("Шаблон не найден")
         slots = _rows(conn.execute(
-            "SELECT s.modbus_offset, p.raw_data_type::text AS raw,"
+            "SELECT s.modbus_offset, p.raw_data_type::text AS raw, p.code AS position,"
             " p.transform_config->>'output_key' AS output_key"
             " FROM telemetry.slot s JOIN telemetry.parameter p ON p.id = s.parameter_id"
             " WHERE s.template_id = %s ORDER BY s.modbus_offset", (template_id,)
@@ -392,24 +408,8 @@ def assign_template(dsn, location_id, template_id, base_address) -> dict:
             (location_id, template_id, base_address),
         ).fetchone():
             raise StructureError("Этот шаблон уже назначен на объект с этим адресом")
-        # SCADA-publisher падает на дублях output_key в одном шкафу — проверяем заранее.
-        candidate = {slot["output_key"] for slot in slots}
-        existing = {
-            row[0] for row in conn.execute(
-                "SELECT DISTINCT p.transform_config->>'output_key'"
-                " FROM telemetry.instance i"
-                " JOIN telemetry.slot s ON s.template_id = i.template_id"
-                " JOIN telemetry.parameter p ON p.id = s.parameter_id"
-                " WHERE i.location_id = %s AND i.valid_to IS NULL AND i.template_id != %s",
-                (location_id, template_id),
-            ).fetchall()
-        }
-        clash = sorted(candidate & existing)
-        if clash:
-            raise StructureError(
-                f"Ключи {', '.join(clash)} уже есть в других шаблонах этого объекта: "
-                "SCADA получит дубли. Переименуй output_key или выбери другой шаблон"
-            )
+        check_points(conn, location_id, [(s["position"], s["output_key"]) for s in slots],
+                     destinations(conn), StructureError)
         instance_id = conn.execute(
             "INSERT INTO telemetry.instance"
             " (location_id, template_id, modbus_base_address, valid_from)"

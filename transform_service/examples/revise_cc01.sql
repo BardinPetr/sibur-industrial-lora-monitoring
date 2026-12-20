@@ -8,6 +8,7 @@ DECLARE
     old_parameter record;
     new_parameter_id integer;
     new_template_id integer;
+    new_instance_id integer;
     cutover timestamptz := '2026-11-11 00:00:00+00';
 BEGIN
     SELECT i.* INTO STRICT old_instance
@@ -63,6 +64,21 @@ BEGIN
     )
     VALUES (
         old_instance.location_id, new_template_id, old_instance.modbus_base_address, cutover
-    );
+    ) RETURNING id INTO new_instance_id;
+
+    -- Close and reopen the device routes at the same instant as the instance.
+    -- Delayed frames must still resolve against the previous template.
+    WITH closed AS (
+        UPDATE device_setting SET valid_to = cutover
+        WHERE instance_id = old_instance.id AND valid_to IS NULL
+        RETURNING *
+    )
+    INSERT INTO device_setting (
+        device_eui, device_name, setting_number, poll_id, block_code, instance_id,
+        register_count, word_order, map_name, map_sha256, valid_from
+    )
+    SELECT device_eui, device_name, setting_number, poll_id, block_code, new_instance_id,
+           register_count, word_order, map_name, map_sha256, cutover
+    FROM closed;
 END $$;
 COMMIT;

@@ -82,12 +82,16 @@ LAYOUTS = {
 
 # code, display name, type, parent code
 ASSETS = [
-    ("ENTERPRISE", "Демонстрационное предприятие", "enterprise", None),
-    ("PLANT", "Площадка", "plant", "ENTERPRISE"),
-    ("ROOM", "Аппаратная", "room", "PLANT"),
-    *((code, f"Шкаф {code}", "cabinet", "ROOM")
+    ("AGHK", "Демонстрационное предприятие", "enterprise", None),
+    ("PIR", "Производство", "plant", "AGHK"),
+    ("4400", "Титул 4400", "workshop", "PIR"),
+    ("CR110", "Аппаратная", "room", "4400"),
+    *((code, f"Шкаф {code}", "cabinet", "CR110")
       for code in ("CC01", "CC14", "RC01", "RC03", "PC01", "PC02")),
 ]
+
+# Explicit simulator configuration. Other demo positions use the configured MQTT key.
+DEMO_POSITIONS = {"temperature_c": "Temp", "humidity_pct": "Humidity"}
 
 # object code -> exact layout family, physical base register, word order
 BINDINGS = {

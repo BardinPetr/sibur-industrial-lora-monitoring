@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, fmtTime, Gateway, normHex } from '../api'
+import StationKit from './StationKit'
 
 export default function Gateways() {
   const [rows, setRows] = useState<Gateway[]>([])
@@ -8,6 +9,7 @@ export default function Gateways() {
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [selected, setSelected] = useState('')
 
   const load = useCallback(() => {
     api.gateways().then(setRows).catch((e: Error) => setErr(e.message))
@@ -24,6 +26,7 @@ export default function Gateways() {
     try {
       const r = await api.addGateway(normHex(gid), name.trim() || undefined)
       setMsg(r.message)
+      setSelected(normHex(gid).toLowerCase())
       setGid(''); setName('')
       load()
     } catch (e: any) {
@@ -38,6 +41,7 @@ export default function Gateways() {
     setMsg(''); setErr('')
     try {
       const r = await api.delGateway(g.gateway_id)
+      if (selected === g.gateway_id) setSelected('')
       setMsg(r.message)
       load()
     } catch (e: any) {
@@ -66,17 +70,18 @@ export default function Gateways() {
           </div>
           <button className="btn" disabled={busy || !gid.trim()} onClick={add}>Добавить</button>
         </div>
-        <div className="hint">Last seen заполнится сам, как только шлюз подключится к брокеру.</div>
+        <div className="hint">После добавления выберите архитектуру и скачайте архив. Время последней связи появится после первого сообщения станции.</div>
       </div>
 
       {msg && <div className="msg ok">{msg}</div>}
       {err && <div className="msg err">{err}</div>}
+      {selected && <StationKit key={selected} id={selected} close={() => setSelected('')} />}
 
       <div className="card">
         <h2>Шлюзы ({rows.length})</h2>
-        <table>
+        <div className="scroll"><table>
           <thead>
-            <tr><th></th><th>имя</th><th>Gateway ID</th><th>Last seen</th><th></th></tr>
+            <tr><th></th><th>Имя</th><th>Gateway ID</th><th>Последняя связь</th><th>Настройка БС</th><th></th></tr>
           </thead>
           <tbody>
             {rows.map((g) => (
@@ -85,12 +90,13 @@ export default function Gateways() {
                 <td>{g.name}</td>
                 <td className="mono">{g.gateway_id}</td>
                 <td className="mono">{fmtTime(g.last_seen)}</td>
+                <td><button className="btn kit-open" onClick={() => setSelected(g.gateway_id)}>Архив БС</button></td>
                 <td><button className="btn danger" onClick={() => del(g)}>Удалить</button></td>
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={5}>Пока ни одного шлюза.</td></tr>}
+            {!rows.length && <tr><td colSpan={6}>Пока ни одного шлюза.</td></tr>}
           </tbody>
-        </table>
+        </table></div>
       </div>
     </div>
   )

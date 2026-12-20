@@ -5,15 +5,17 @@ import os
 
 import psycopg
 
+from transform_service.service.addressing import LOCATION_PATHS, object_path
+
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://telemetry:telemetry@postgres:5432/chirpstack")
 
-SQL_BASE = """
-SELECT m.id, m.measured_at, l.code AS location, i.id AS instance_id,
+SQL_BASE = LOCATION_PATHS + """
+SELECT m.id, m.measured_at, paths.codes, i.id AS instance_id,
        p.name AS parameter, p.transform_config->>'output_key' AS param_key,
-       m.value, u.code AS unit
+       m.value, u.code AS unit, p.code, paths.kinds
 FROM telemetry.measurement m
 JOIN telemetry.instance i ON i.id = m.instance_id
-JOIN telemetry.location l ON l.id = i.location_id
+JOIN paths ON paths.id = i.location_id
 JOIN telemetry.slot s ON s.template_id = i.template_id AND s.slot_number = m.slot_number
 JOIN telemetry.parameter p ON p.id = s.parameter_id
 LEFT JOIN telemetry.unit u ON u.id = p.unit_id
@@ -24,7 +26,8 @@ def _rows(cur) -> list[dict]:
     return [{
         "id": r[0],
         "time": r[1].isoformat(),
-        "location": r[2],
+        "location": ".".join(r[2]),
+        "tag": f"{'.'.join(r[2])}.{r[8]}" if object_path(r[2], r[9]) else f"{r[2][-1]}.{r[5]}".lower(),
         "instance_id": r[3],
         "parameter": r[4] or r[5] or "?",
         "value": r[6],

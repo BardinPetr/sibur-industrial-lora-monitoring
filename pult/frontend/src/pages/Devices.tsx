@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, Device, fmtTime, normHex } from '../api'
+import { api, Device, fmtTime, MapPreview, normHex } from '../api'
+import MapBindings from './MapBindings'
 
 export default function Devices() {
   const [rows, setRows] = useState<Device[]>([])
@@ -8,6 +9,7 @@ export default function Devices() {
   const [key, setKey] = useState('')
   const [mapDevice, setMapDevice] = useState('')
   const [mapFile, setMapFile] = useState<File | null>(null)
+  const [preview, setPreview] = useState<MapPreview | null>(null)
   const mapFileInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
@@ -41,8 +43,14 @@ export default function Devices() {
     if (!mapDevice || !mapFile) return
     setMsg(''); setErr(''); setBusy(true)
     try {
-      const result = await api.importMap(mapDevice, mapFile)
+      if (!preview) {
+        setPreview(await api.previewMap(mapDevice, mapFile))
+        return
+      }
+      if (preview.revision.length && !window.confirm('Заменить все действующие опросы выбранного устройства этой картой? История показаний сохранится.')) return
+      const result = await api.importMap(mapDevice, mapFile, preview)
       setMsg(result.message)
+      setPreview(null)
       setMapFile(null)
       if (mapFileInput.current) mapFileInput.current.value = ''
     } catch (e: any) {
@@ -96,7 +104,7 @@ export default function Devices() {
         <div className="form">
           <div className="field">
             <label>Устройство ChirpStack</label>
-            <select value={mapDevice} onChange={(e) => setMapDevice(e.target.value)}>
+            <select disabled={busy} value={mapDevice} onChange={(e) => { setPreview(null); setMapDevice(e.target.value) }}>
               <option value="">Выбери устройство</option>
               {rows.map((d) => (
                 <option key={d.dev_eui} value={d.dev_eui}>{d.name} ({d.dev_eui})</option>
@@ -109,17 +117,16 @@ export default function Devices() {
               ref={mapFileInput}
               type="file"
               accept=".yaml,.yml"
-              onChange={(e) => setMapFile(e.currentTarget.files?.[0] ?? null)}
+              disabled={busy}
+              onChange={(e) => { setPreview(null); setMapFile(e.currentTarget.files?.[0] ?? null) }}
             />
           </div>
-          <button className="btn" disabled={busy || !mapDevice || !mapFile} onClick={importMap}>
-            Импортировать
-          </button>
+          {!preview && <button className="btn" disabled={busy || !mapDevice || !mapFile} onClick={importMap}>
+            Проверить карту
+          </button>}
         </div>
-        <div className="hint">
-          Все settings карты будут привязаны к выбранному DevEUI. Места определяются по именам
-          регистров, а если их недостаточно — по имени диапазона.
-        </div>
+        {preview ? <MapBindings plan={preview} change={setPreview} save={importMap} cancel={() => setPreview(null)} busy={busy} /> :
+          <div className="hint">Сначала создайте объекты во вкладке «Структура». Проверка карты покажет регистры без изменения действующих настроек.</div>}
       </div>
 
       {msg && <div className="msg ok">{msg}</div>}

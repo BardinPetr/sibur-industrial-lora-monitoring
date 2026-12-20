@@ -9,6 +9,10 @@ export type Health = {
 }
 
 export type Gateway = { gateway_id: string; name: string; last_seen: string | null }
+export type KitOptions = {
+  host: string; port: number; local: boolean; enabled: boolean; version: string
+  architectures: Record<string, string>
+}
 
 export type Device = {
   dev_eui: string
@@ -23,6 +27,7 @@ export type Measurement = {
   id: number
   time: string
   location: string
+  tag: string
   parameter: string
   value: number
   unit: string | null
@@ -43,6 +48,18 @@ export type PipelineStats = {
   heartbeat: Record<string, number | null>
   errors: { at: number; topic: string; reason: string }[]
 }
+export type MapPreview = {
+  revision: number[]
+  locations: { id: number; path: string; topic: string }[]
+  settings: {
+    number: number; start: number; count: number; location_id: number | null
+    fields: {
+      address: number; bit: number | null; label: string; unit: string | null
+      position: string; key: string; unit_code: string
+    }[]
+  }[]
+}
+
 export type MapImport = {
   ok: boolean
   message: string
@@ -140,6 +157,25 @@ const post = (url: string, body: unknown) =>
 export const api = {
   health: () => req<Health>('/api/health'),
   gateways: () => req<Gateway[]>('/api/gateways'),
+  kitOptions: () => req<KitOptions>('/api/gateways/kit-options'),
+  downloadKit: async (id: string, arch: string, simulator: boolean) => {
+    const r = await fetch(`/api/gateways/${id}/kit`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gateway-Download': '1' },
+      body: JSON.stringify({ arch, simulator }),
+    })
+    if (!r.ok) {
+      const error = await r.json().catch(() => null)
+      throw new Error(error?.detail || 'Не удалось создать архив. Проверьте журнал пульта.')
+    }
+    const a = document.createElement('a')
+    a.download = `${simulator ? 'sim' : 'bs'}-${id}-${arch}.tar.gz`
+    a.href = URL.createObjectURL(await r.blob())
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+    return a.download
+  },
   addGateway: (gateway_id: string, name?: string) =>
     req<Mutation>('/api/gateways', post('/api/gateways', { gateway_id, name })),
   delGateway: (id: string) => req<Mutation>(`/api/gateways/${id}`, { method: 'DELETE' }),
@@ -147,10 +183,17 @@ export const api = {
   bindDevice: (name: string, dev_eui: string, nwk_key: string) =>
     req<Mutation>('/api/devices', post('/api/devices', { name, dev_eui, nwk_key })),
   delDevice: (eui: string) => req<Mutation>(`/api/devices/${eui}`, { method: 'DELETE' }),
-  importMap: (dev_eui: string, file: File) => {
+  previewMap: (dev_eui: string, file: File) => {
     const form = new FormData()
     form.append('dev_eui', dev_eui)
     form.append('file', file)
+    return req<MapPreview>('/api/device-maps/preview', { method: 'POST', body: form })
+  },
+  importMap: (dev_eui: string, file: File, plan: MapPreview) => {
+    const form = new FormData()
+    form.append('dev_eui', dev_eui)
+    form.append('file', file)
+    form.append('plan', JSON.stringify({ revision: plan.revision, settings: plan.settings }))
     return req<MapImport>('/api/device-maps/import', { method: 'POST', body: form })
   },
   measurements: (limit = 100) => req<Measurement[]>(`/api/measurements?limit=${limit}`),

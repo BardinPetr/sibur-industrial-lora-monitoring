@@ -186,8 +186,6 @@ class Device:
         log(f"DEV {self.name}", f"JoinAccept OK: DevAddr={dev_addr[::-1].hex()} NetID={net_id[::-1].hex()} "
                       f"AppNonce={app_nonce[::-1].hex()} RX1DROffset={(dl_settings >> 4) & 7} RX2DR={dl_settings & 15} "
                       f"RxDelay={rx_delay}s CFList={'да' if len(body) > 12 else 'нет'}")
-        log(f"DEV {self.name}", f"NwkSKey={self.nwk_skey.hex()}")
-        log(f"DEV {self.name}", f"AppSKey={self.app_skey.hex()}")
 
     # ---------- данные ----------
     def uplink(self, fport, payload, confirmed=False, ack=False):

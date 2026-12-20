@@ -15,7 +15,7 @@ from typing import Optional
 
 import grpc
 import psycopg
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,9 +24,10 @@ from sibur_chirpstack import provision as prov
 from sibur_chirpstack.config import Settings
 
 import db as dbm
+import gateway_download
 import live
 import structure as st
-from map_import import MAX_MAP_SIZE, MapImportError, import_device_map
+from map_import import MAX_MAP_SIZE, MapImportError, import_device_map, preview_device_map
 
 # ---------- клиент ChirpStack (лениво, пересоздаём при смене ключа) ----------
 _cs: Optional[ChirpStackAPI] = None
@@ -39,7 +40,7 @@ def cs() -> ChirpStackAPI:
     if not s.token:
         raise HTTPException(503, "Нет API-ключа ChirpStack. Открой http://localhost:8080 (admin/admin) → "
                                  "Network Server → API Keys → Add API key, поставь галку Is admin "
-                                 "и вставь ключ одной строкой в файл emulator/research/api_token.txt")
+                                 "и вставь ключ одной строкой в файл secrets/api_token.txt")
     if _cs is None or _cs_token != s.token:
         if _cs is not None:
             _cs.close()
@@ -83,6 +84,7 @@ app = FastAPI(title="Пульт ChirpStack", docs_url=None, redoc_url=None)
 
 @app.on_event("startup")
 def _start_live():
+    st.ensure_location_index(dbm.DATABASE_URL)
     live.start()
 
 
@@ -163,9 +165,23 @@ def gateways_add(body: GatewayIn):
         created = c.ensure_gateway(gid, c.default_tenant_id(), body.name)
     except ChirpStackError as e:
         raise _cs_err(e)
-    msg = (f"Шлюз {gid} добавлен. Если он в сети, Last seen оживёт в течение минуты."
+    msg = (f"Шлюз {gid} добавлен. Можно скачать архив для станции."
            if created else f"Шлюз {gid} уже был в ChirpStack — оставил как есть.")
     return {"ok": True, "created": created, "message": msg}
+
+
+@app.get("/api/gateways/kit-options")
+def gateway_options():
+    return gateway_download.options()
+
+
+@app.post("/api/gateways/{gateway_id}/kit")
+def gateway_kit(gateway_id: str, body: gateway_download.Download, request: Request):
+    gateway_download.authorize(request)
+    try:
+        return gateway_download.download(cs(), gateway_id, body)
+    except ChirpStackError as error:
+        raise _cs_err(error)
 
 
 @app.delete("/api/gateways/{gateway_id}")
@@ -208,6 +224,8 @@ def devices_bind(body: DeviceIn):
     name = (body.name or "").strip()
     if not name:
         raise HTTPException(400, "Укажи имя устройства")
+    if len(name) > 255 or not name.isprintable():
+        raise HTTPException(400, "Имя устройства должно содержать до 255 печатных символов")
     eui = norm_hex(body.dev_eui, 16, "DevEUI")
     key = norm_hex(body.nwk_key, 32, "Ключ")
     c = cs()
@@ -254,8 +272,7 @@ def _find_device_by_eui(eui):
         raise _cs_err(e)
 
 
-@app.post("/api/device-maps/import")
-async def device_map_import(dev_eui: str = Form(...), file: UploadFile = File(...)):
+async def _read_map(dev_eui, file):
     eui = norm_hex(dev_eui, 16, "DevEUI")
     content = await file.read(MAX_MAP_SIZE + 1)
     await file.close()
@@ -267,11 +284,30 @@ async def device_map_import(dev_eui: str = Form(...), file: UploadFile = File(..
     device = await asyncio.to_thread(_find_device_by_eui, eui)
     if device is None:
         raise HTTPException(404, f"Устройство {eui} не найдено в ChirpStack")
+    return eui, device, content
+
+
+@app.post("/api/device-maps/preview")
+async def device_map_preview(dev_eui: str = Form(...), file: UploadFile = File(...)):
+    eui, _, content = await _read_map(dev_eui, file)
+    try:
+        return await asyncio.to_thread(
+            preview_device_map, dbm.DATABASE_URL, eui, file.filename or "", content
+        )
+    except MapImportError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/device-maps/import")
+async def device_map_import(dev_eui: str = Form(...), file: UploadFile = File(...), plan: str = Form(...)):
+    eui, device, content = await _read_map(dev_eui, file)
 
     try:
         imported = await asyncio.to_thread(
-            import_device_map, dbm.DATABASE_URL, eui, device.name, file.filename or "", content
+            import_device_map, dbm.DATABASE_URL, eui, device.name, file.filename or "", content, json.loads(plan)
         )
+    except json.JSONDecodeError:
+        raise HTTPException(400, "Неверный формат сопоставлений")
     except MapImportError as e:
         raise HTTPException(400, str(e))
     except psycopg.Error as e:
@@ -338,7 +374,7 @@ async def ws_live(ws: WebSocket):
 def _st(fn, *args):
     try:
         return fn(dbm.DATABASE_URL, *args)
-    except st.StructureError as e:
+    except (st.StructureError, MapImportError) as e:
         raise HTTPException(400, str(e))
     except psycopg.errors.UniqueViolation:
         raise HTTPException(400, "Конфликт уникальности: такая запись уже есть")

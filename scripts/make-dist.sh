@@ -1,114 +1,56 @@
 #!/usr/bin/env bash
-# Сборка поставки SIBUR LoRaWAN:
-#   dist/sibur-lorawan-src-<дата>.tar.gz   — исходники (git archive HEAD)
-#   dist/sibur-lorawan-prod-<дата>.tar.gz  — образы docker save + дерево запуска + install.sh
-# Запуск: ./scripts/make-dist.sh
+# Online build machine. Keep working .env, credentials, data and demo projects out of the bundle.
 set -euo pipefail
+umask 022
+cd "$(dirname "$0")/.."
+case "$*" in
+  "") policy=missing; build=() ;;
+  --refresh) policy=always; build=(--pull) ;;
+  *) echo "Usage: $0 [--refresh]" >&2; exit 2 ;;
+esac
+[[ $(docker info --format '{{.OSType}}/{{.Architecture}}') =~ ^linux/(x86_64|amd64)$ ]] || {
+  echo 'Для этой поставки нужен Docker Engine на Linux x86-64.' >&2
+  exit 1
+}
+mkdir -p dist
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+release="dist/sibur-core-$(date +%Y%m%d-%H%M%S)"
+dest="$stage/sibur-core"
+mkdir -p "$dest/transform_service/service" "$dest/config/scada"
+compose=(docker compose --env-file scripts/env.example -f docker-compose.yml --profile '*')
+"${compose[@]}" config -q
+"${compose[@]}" pull --policy "$policy" postgres redis mosquitto chirpstack chirpstack-rest-api
+"${compose[@]}" build "${build[@]}" worker pult
+"${compose[@]}" config --images | sort -u > "$stage/images"
+mapfile -t images < "$stage/images"
+for image in "${images[@]}"; do
+  [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") == linux/amd64 ]] || {
+    echo "Нужен образ для linux/amd64: $image" >&2
+    exit 1
+  }
+  printf '%s %s\n' "$image" "$(docker image inspect --format '{{.Id}}' "$image")"
+done > "$dest/images.txt"
+docker image save -o "$dest/images.tar" "${images[@]}"
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIST="${ROOT}/dist"
-STAMP="$(date +%Y%m%d-%H%M)"
-SRC_TGZ="${DIST}/sibur-lorawan-src-${STAMP}.tar.gz"
-PROD_NAME="sibur-lorawan-prod-${STAMP}"
-PROD_DIR="${DIST}/${PROD_NAME}"
-PROD_TGZ="${DIST}/${PROD_NAME}.tar.gz"
-
-cd "${ROOT}"
-mkdir -p "${DIST}"
-
-echo "==> 1/4 Исходники (git archive HEAD)"
-git archive --format=tar.gz -o "${SRC_TGZ}" HEAD
-
-echo "==> 2/4 Сборка образов стенда"
-docker compose --profile transform --profile pult --profile scada --profile vertica \
-  build worker pult scada-publisher vertica-publisher
-
-echo "==> 3/4 Упаковка образов (docker save | gzip)"
-IMAGES=(
-  sibur-stand-worker
-  sibur-stand-pult
-  sibur-stand-scada-publisher
-  sibur-stand-vertica-publisher
-  timescale/timescaledb:2.17.2-pg14
-  redis:7-alpine
-  eclipse-mosquitto:2
-  chirpstack/chirpstack:4
-  chirpstack/chirpstack-rest-api:4
-  chirpstack/chirpstack-gateway-bridge:4
-  alpine:3.21
+# Exclude source builds and the local demo host alias. Keep site variables unexpanded.
+sed -e '/^    build: /d' -e '/^    extra_hosts: .*host.docker.internal:host-gateway/d' docker-compose.yml > "$dest/docker-compose.yml"
+mkdir -p "$dest/config"/{chirpstack,mosquitto,postgresql/initdb}
+cp config/chirpstack/{chirpstack,region_ru864}.toml "$dest/config/chirpstack/"
+cp config/mosquitto/{acl,mosquitto.conf} "$dest/config/mosquitto/"
+cp config/postgresql/initdb/00{1-extensions,2-roles,3-chirpstack_as,4-telemetry}.sh "$dest/config/postgresql/initdb/"
+cp transform_service/service/schema.sql "$dest/transform_service/service/"
+cp scripts/{install,start,issue-gateway}.sh "$dest/"
+cp DEPLOY.md "$dest/"
+cp scripts/env.example "$dest/env.example"
+(
+  cd "$dest"
+  docker compose --env-file env.example -f docker-compose.yml --profile '*' config --images | sort -u | diff -u "$stage/images" -
+  find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 )
-mkdir -p "${PROD_DIR}/images"
-docker save "${IMAGES[@]}" | gzip > "${PROD_DIR}/images/images.tar.gz"
-
-echo "==> 4/4 Дерево запуска (compose + конфиги + install.sh)"
-cp docker-compose.yml "${PROD_DIR}/docker-compose.yml"
-cp .env "${PROD_DIR}/.env"
-mkdir -p "${PROD_DIR}/emulator"
-cp -r emulator/configuration "${PROD_DIR}/emulator/configuration"
-rm -rf "${PROD_DIR}/emulator/configuration/postgresql/initdb/archive" 2>/dev/null || true
-cp -r emulator/pki "${PROD_DIR}/emulator/pki"
-mkdir -p "${PROD_DIR}/emulator/research"
-cp emulator/research/api_token.txt "${PROD_DIR}/emulator/research/api_token.txt" 2>/dev/null || \
-  echo "(api_token.txt не найден — вставьте ключ ChirpStack на месте)" > "${PROD_DIR}/emulator/research/api_token.txt"
-mkdir -p "${PROD_DIR}/transform_service/service"
-cp transform_service/service/schema.sql "${PROD_DIR}/transform_service/service/schema.sql"
-
-cat > "${PROD_DIR}/install.sh" <<'INSTALL'
-#!/usr/bin/env bash
-# Разворачивание стенда на месте: образы уже в images/images.tar.gz.
-set -euo pipefail
-cd "$(dirname "$0")"
-echo "==> Загрузка образов"
-docker load < images/images.tar.gz
-echo "==> Сертификаты MQTT (если ещё не сгенерированы)"
-if [ ! -f emulator/pki/certs/server.crt ]; then
-  docker compose run --rm pki
-fi
-echo "==> Запуск стенда"
-docker compose --profile transform --profile pult --profile scada --profile vertica up -d
-docker compose ps
-echo
-echo "Готово:"
-echo "  Пульт:      http://localhost:8081"
-echo "  ChirpStack: http://localhost:8080 (admin/admin)"
-INSTALL
-chmod +x "${PROD_DIR}/install.sh"
-
-cat > "${PROD_DIR}/README.md" <<'README'
-# Поставка SIBUR LoRaWAN
-
-## Состав
-- `images/images.tar.gz` — все образы стенда (docker save), устанавливаются без реестра.
-- `docker-compose.yml`, `.env` — конфигурация стенда (профили: transform, pult, scada, vertica).
-- `emulator/configuration/` — конфиги ChirpStack, mosquitto, PostgreSQL (включая схему telemetry).
-- `emulator/pki/` — генерация mTLS-сертификатов.
-- `install.sh` — запуск одной командой.
-- Исходники для воспроизведения — в соседнем архиве `sibur-lorawan-src-*.tar.gz`.
-
-## Запуск с полпинка
-```bash
-tar xzf sibur-lorawan-prod-*.tar.gz
-cd sibur-lorawan-prod-*
-./install.sh
-```
-Требования: Linux x86-64, Docker с compose-плагином; свободные порты 8080, 8081, 8090, 1700/udp, 1883, 5433.
-
-## Проверка
-- `docker compose ps` — все контейнеры Up, worker healthy.
-- Пульт: http://localhost:8081 → вкладка «Поток данных» показывает счётчики этапов.
-- ChirpStack: http://localhost:8080.
-- SCADA предприятия получает снапшоты `pir4400/cr110/device/<шкаф>/rx`,
-  Vertica — теги `<шкаф>.<параметр>` в Kafka-топике `measurements`.
-
-## Настройка под площадку
-- Ключ ChirpStack API: `emulator/research/api_token.txt`.
-- Брокер БС/шлюз: `emulator/configuration/gateway-bridge/chirpstack-gateway-bridge.toml`.
-- Подключения к SCADA/Vertica предприятия: `.env` (SCADA_MQTT_HOST/PORT, VERTICA_KAFKA_BOOTSTRAP).
-README
-
-echo "==> Архивирование прод-пакета"
-tar czf "${PROD_TGZ}" -C "${DIST}" "${PROD_NAME}"
-
-echo
-ls -lh "${SRC_TGZ}" "${PROD_TGZ}"
-echo "Готово. Дерево прод-пакета: ${PROD_DIR}"
+mkdir "$release"
+tar -C "$stage" -cf - sibur-core | gzip -1 > "$release/sibur-core.tar.gz"
+cp "$dest/DEPLOY.md" "$release/"
+(cd "$release" && sha256sum sibur-core.tar.gz > sibur-core.tar.gz.sha256)
+echo "Передайте на площадку каталог $release целиком."
+ls -lh "$release"

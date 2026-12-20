@@ -10,3 +10,4 @@ grpcio>=1.60
 chirpstack-api>=4.8
 protobuf>=4.25
 redis>=5,<6
+SQLAlchemy>=2.0,<3

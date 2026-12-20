@@ -52,7 +52,7 @@ export default function App() {
         <div className="warn">
           Нет API-ключа ChirpStack. Открой <b>http://localhost:8080</b> (admin/admin) → <b>Network Server → API
           Keys → Add API key</b>, поставь галку <b>Is admin</b>, скопируй ключ и вставь одной строкой в файл{' '}
-          <b>emulator/research/api_token.txt</b>. Пульт подхватит его сам через 5 секунд.
+          <b>secrets/api_token.txt</b>. Пульт подхватит его сам через 5 секунд.
         </div>
       )}
 

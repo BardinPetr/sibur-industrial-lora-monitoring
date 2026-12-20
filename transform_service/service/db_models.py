@@ -58,11 +58,14 @@ def _enum(enum_class, name):
 
 class Location(Base):
     __tablename__ = "location"
-    __table_args__ = {"schema": SCHEMA}
+    __table_args__ = (
+        Index("location_sibling_code", text("COALESCE(parent_id, 0)"), text("lower(code)"), unique=True),
+        {"schema": SCHEMA},
+    )
 
     id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
     parent_id: Mapped[int | None] = mapped_column(ForeignKey(f"{SCHEMA}.location.id"))
-    code: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    code: Mapped[str] = mapped_column(Text, nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     location_type: Mapped[LocationKind] = mapped_column("type", _enum(LocationKind, "location_kind"))
     description: Mapped[str | None] = mapped_column(Text)

@@ -48,3 +48,29 @@ td.mono, .mono { font-family: ui-monospace, 'SF Mono', Consolas, monospace; }
 .card-value { font-size: 26px; font-weight: 700; line-height: 1.2; }
 .card-label { font-size: 12px; color: #778; margin-top: 2px; }
 .muted { color: #778; }
+
+/* Gateway provisioning */
+.kit-head, .kit-modes { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.kit-head { justify-content: space-between; }
+.kit-head h2 { margin: 0; color: #17314b; font-size: 17px; }
+.station-kit { border-color: #9dc3ed; font-size: 14px; line-height: 1.5; }
+.kit-meta { color: #46596f; margin: 6px 0 14px; }
+.kit-modes { border-top: 1px solid #e1e6ea; padding-top: 12px; margin-bottom: 12px; }
+.kit-modes label { cursor: pointer; font-weight: 600; }
+.kit-modes input { accent-color: #1a73e8; }
+.btn.kit-open { background: white; color: #145ba4; border: 1px solid #adcaed; padding: 5px 10px; white-space: nowrap; }
+.btn.kit-open:hover { background: #edf5ff; }
+.station-kit .hint { color: #536578; }
+.station-kit .msg { margin: 12px 0 0; }
+.kit-command { display: block; overflow-wrap: anywhere; user-select: all; }
+@media (max-width: 930px) { nav { flex-wrap: wrap; } }
+
+.structure-grid { grid-template-columns: minmax(270px, 1fr) minmax(0, 2fr); }
+.bindings { font-size: 14px; }
+.bindings fieldset { border: 1px solid #d5dee7; padding: 14px; margin: 14px 0; border-radius: 8px; min-width: 0; }
+.bindings legend { color: #355574; font-weight: 600; }
+.bindings .form { align-items: center; margin-bottom: 10px; }
+.bindings td input { border: 1px solid #cbd5e0; border-radius: 5px; padding: 7px; width: 140px; }
+.bindings td, .bindings code { overflow-wrap: anywhere; }
+.bindings .tab { margin-left: 10px; }
+@media (max-width: 900px) { .structure-grid { grid-template-columns: 1fr; } }

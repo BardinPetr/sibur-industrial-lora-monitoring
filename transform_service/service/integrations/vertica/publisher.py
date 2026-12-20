@@ -14,6 +14,34 @@ from ... import pipeline_stats
 log = logging.getLogger(__name__)
 
 
+def publish_batch(producer, topic, repository, rows):
+    if not rows:
+        return
+    positions = {repository.tag_for(*address): pos for address, pos in repository.pending.items()}
+    confirmed = []
+
+    def delivered(error, tag):
+        if error is None:
+            confirmed.append(positions[tag])
+        else:
+            log.error("Kafka delivery failed for %s: %s", tag, error)
+
+    try:
+        for row in rows:
+            producer.produce(
+                topic,
+                json.dumps(row, ensure_ascii=False, allow_nan=False),
+                on_delivery=lambda error, message, tag=row["tag"]: delivered(error, tag),
+            )
+    finally:
+        remaining = producer.flush(timeout=20)
+        if remaining:
+            log.warning("Kafka did not confirm %d messages", remaining)
+        repository.confirm(confirmed)
+        pipeline_stats.incr("vertica_published", len(confirmed))
+        log.info("Kafka %s confirmed %d of %d measurements", topic, len(confirmed), len(rows))
+
+
 def run():
     interval = float(os.getenv("VERTICA_PUBLISH_INTERVAL", "5"))
     if interval < 1:
@@ -26,15 +54,11 @@ def run():
     repository = VerticaRepository(os.getenv("DATABASE_URL"), metadata_refresh_interval)
     producer = Producer({
         "bootstrap.servers": bootstrap,
-        "message.timeout.ms": 120000,
+        "message.timeout.ms": min(15000, repository.max_age * 1000),
         "compression.type": "lz4",
         "queue.buffering.max.ms": 500,
         "socket.keepalive.enable": True,
     })
-
-    def delivered(error, message):
-        if error:
-            log.error("Kafka delivery failed for %s: %s", message.value()[:120], error)
 
     stopping = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
@@ -45,18 +69,7 @@ def run():
         while not stopping.is_set():
             try:
                 rows = repository.rows(time.monotonic())
-                for row in rows:
-                    producer.produce(
-                        topic,
-                        json.dumps(row, ensure_ascii=False, allow_nan=False),
-                        on_delivery=delivered,
-                    )
-                remaining = producer.flush(timeout=30)
-                if remaining:
-                    log.warning("Kafka did not confirm %d of %d rows", remaining, len(rows))
-                else:
-                    log.info("Kafka %s confirmed %d measurements", topic, len(rows))
-                pipeline_stats.incr("vertica_published", len(rows))
+                publish_batch(producer, topic, repository, rows)
                 pipeline_stats.heartbeat("vertica")
             except Exception:
                 log.exception("Vertica publishing cycle failed; will retry")

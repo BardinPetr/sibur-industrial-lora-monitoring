@@ -1,235 +1,237 @@
-# Единый docker compose всего стенда SIBUR LoRaWAN (замена трёх отдельных файлов).
-# Профили: transform — воркер телеметрии, transform-demo — демо Никиты, pult — пульт.
-# Ядро стенда (chirpstack, postgres, redis, mosquitto, gateway-bridge) стартует без профиля.
-# Данные в volumes с закреплёнными именами: `down` безопасен, `down -v` удаляет устройства и измерения!
 name: sibur-stand
 
+x-app-env: &app-env
+  DATABASE_URL: postgresql://telemetry:${TELEMETRY_DB_PASSWORD:?}@postgres:5432/chirpstack
+  REDIS_URL: redis://redis:6379/0
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-transform: &transform
+  image: sibur-transform:local
+  pull_policy: never
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 256m
+  pids_limit: 128
+  stop_grace_period: 30s
+
+x-pult: &pult
+  image: sibur-pult:local
+  pull_policy: never
+
 services:
-  # Сертификаты MQTT/TLS (нужны при включённом mTLS-листенере mosquitto:8883).
-  pki:
-    image: alpine:3.21
-    restart: "no"
-    volumes:
-      - ./emulator/pki:/pki
-    entrypoint: ["/bin/sh", "/pki/gen-certs.sh"]
-
-  chirpstack:
-    image: chirpstack/chirpstack:4
-    command: -c /etc/chirpstack
-    restart: unless-stopped
-    volumes:
-      - ./emulator/configuration/chirpstack:/etc/chirpstack
-    depends_on:
-      - postgres
-      - mosquitto
-      - redis
+  server-init:
+    <<: *pult
+    command: [python, server_setup.py, prepare]
+    network_mode: none
     environment:
-      - MQTT_BROKER_HOST=mosquitto
-      - REDIS_HOST=redis
-      - POSTGRESQL_HOST=postgres
-    ports:
-      - "8080:8080"
+      MQTT_SERVER_NAME: ${MQTT_SERVER_NAME:?}
+    volumes:
+      - ./config/chirpstack:/templates:ro
+      - authority:/authority
+      - broker-tls:/broker
+      - chirpstack-config:/generated
 
-  chirpstack-rest-api:
-    image: chirpstack/chirpstack-rest-api:4
+  gateway-issuer:
+    <<: *pult
+    command: [python, server_setup.py, issuer]
+    network_mode: none
     restart: unless-stopped
-    command: --server chirpstack:8080 --bind 0.0.0.0:8090 --insecure
-    ports:
-      - "8090:8090"
     depends_on:
-      - chirpstack
+      server-init: {condition: service_completed_successfully}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: [authority:/authority:ro, issuer-socket:/run/issuer]
+    healthcheck:
+      test: [CMD-SHELL, test -S /run/issuer/gateway.sock]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    depends_on:
+      server-init: {condition: service_completed_successfully}
+    ports:
+      - "${MQTT_TLS_BIND:?}:${MQTT_TLS_PORT:?}:8883"
+    volumes:
+      - ./config/mosquitto:/mosquitto/config:ro
+      - broker-tls:/run/broker:ro
+    healthcheck:
+      test: [CMD, mosquitto_pub, -h, "127.0.0.1", -t, _health, -n]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
   postgres:
     image: timescale/timescaledb:2.17.2-pg14
     restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: chirpstack
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      CHIRPSTACK_DB_PASSWORD: ${CHIRPSTACK_DB_PASSWORD:?}
+      EVENTS_DB_PASSWORD: ${EVENTS_DB_PASSWORD:?}
+      TELEMETRY_DB_PASSWORD: ${TELEMETRY_DB_PASSWORD:?}
     volumes:
-      - ./emulator/configuration/postgresql/initdb:/docker-entrypoint-initdb.d
+      - ./config/postgresql/initdb:/docker-entrypoint-initdb.d:ro
       - ./transform_service/service/schema.sql:/telemetry-schema.sql:ro
       - postgresqldata:/var/lib/postgresql/data
-    environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
-      - POSTGRES_DB=chirpstack
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${POSTGRES_PORT}:5432"
+    healthcheck:
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, postgres, -d, chirpstack]
+      interval: 3s
+      timeout: 2s
+      retries: 30
 
   redis:
     image: redis:7-alpine
     restart: unless-stopped
     command: redis-server --save 300 1 --save 60 100 --appendonly no
-    volumes:
-      - redisdata:/data
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 2s
+      retries: 12
 
-  mosquitto:
-    image: eclipse-mosquitto:2
+  chirpstack:
+    image: chirpstack/chirpstack:4
+    command: -c /etc/chirpstack
     restart: unless-stopped
+    volumes: [chirpstack-config:/etc/chirpstack:ro]
+    depends_on:
+      postgres: {condition: service_healthy}
+      mosquitto: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment:
+      MQTT_BROKER_HOST: mosquitto
+      REDIS_HOST: redis
+      POSTGRESQL_HOST: postgres
+      CHIRPSTACK_DB_PASSWORD: ${CHIRPSTACK_DB_PASSWORD:?}
+      EVENTS_DB_PASSWORD: ${EVENTS_DB_PASSWORD:?}
     ports:
-      - "0.0.0.0:1883:1883"
-      - "8883:8883"
-    volumes:
-      - ./emulator/configuration/mosquitto/config/:/mosquitto/config/
-      - ./emulator/pki:/mosquitto/certs:ro
+      - "${WEB_BIND}:${CHIRPSTACK_PORT}:8080"
 
-  # Packet Forwarder БС/эмулятора → Semtech UDP 1700 → MQTT к брокеру.
-  gateway-bridge:
-    image: chirpstack/chirpstack-gateway-bridge:4
-    command: -c /etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml
+  chirpstack-rest-api:
+    image: chirpstack/chirpstack-rest-api:4
+    restart: unless-stopped
+    command: --server chirpstack:8080 --bind 0.0.0.0:8090 --insecure
+    depends_on: [chirpstack]
+    ports:
+      - "${WEB_BIND}:${REST_PORT}:8090"
+
+  pult-init:
+    <<: *pult
+    command: [python, server_setup.py, token]
+    depends_on: [chirpstack]
+    environment:
+      CHIRPSTACK_ADMIN_USER: ${CHIRPSTACK_ADMIN_USER}
+      CHIRPSTACK_ADMIN_PASSWORD: ${CHIRPSTACK_ADMIN_PASSWORD}
+      CHIRPSTACK_TOKEN: ${CHIRPSTACK_TOKEN:-}
+    volumes: [./secrets:/credentials]
+
+  pult:
+    <<: *pult
+    build: {context: ., dockerfile: pult/Dockerfile}
     restart: unless-stopped
     depends_on:
-      mosquitto:
-        condition: service_started
+      pult-init: {condition: service_completed_successfully}
+      gateway-issuer: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      CHIRPSTACK_API: chirpstack:8080
+      SCADA_TOPIC_TEMPLATE: ${SCADA_TOPIC_TEMPLATE:-}
+      CHIRPSTACK_TOKEN: ${CHIRPSTACK_TOKEN:-}
+      CHIRPSTACK_TOKEN_FILE: /credentials/api_token.txt
+      CHIRPSTACK_APPLICATION: ${CHIRPSTACK_APPLICATION}
+      MQTT_SERVER_NAME: ${MQTT_SERVER_NAME:?}
+      MQTT_TLS_PORT: ${MQTT_TLS_PORT:?}
+      MQTT_TLS_BIND: ${MQTT_TLS_BIND:?}
+      WEB_BIND: ${WEB_BIND:?}
+      MQTT_HOST: mosquitto
+    volumes: [./secrets:/credentials:ro, issuer-socket:/run/issuer:ro]
     ports:
-      - "${UDP_PORT:-1700}:1700/udp"
-    volumes:
-      - ./emulator/configuration/gateway-bridge/chirpstack-gateway-bridge.toml:/etc/chirpstack-gateway-bridge/chirpstack-gateway-bridge.toml:ro
-      - ./emulator/pki:/certs:ro
+      - "${WEB_BIND}:${PULT_PORT}:8080"
+    healthcheck:
+      test: [CMD, python, server_setup.py, health]
+      interval: 10s
+      timeout: 6s
+      retries: 10
 
-  # Transform-воркер (Никита): decoded-события ChirpStack → telemetry. Профиль transform.
   worker:
+    <<: *transform
     build: ./transform_service
-    profiles: [transform]
+    depends_on:
+      postgres: {condition: service_healthy}
+      mosquitto: {condition: service_healthy}
+      redis: {condition: service_healthy}
     environment:
-      MQTT_HOST: ${MQTT_HOST:-mqtt}
-      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-sibur-transform-v1}
-      TEMPLATE_BACKEND: ${TEMPLATE_BACKEND:-fixture}
-      DATABASE_URL: ${DATABASE_URL:-postgresql://demo:local_demo_only@db:5432/templates}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      <<: *app-env
+      MQTT_HOST: mosquitto
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID}
+      TEMPLATE_BACKEND: postgres
       OUTPUT_DIR: /data
-      LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
-    volumes:
-      - decoded_data:/data
-    restart: on-failure
-    stop_grace_period: 20s
-    init: true
+    volumes: [decoded_data:/data]
     mem_limit: 512m
-    pids_limit: 128
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    read_only: true
-    tmpfs: [/tmp]
     healthcheck:
-      test: [CMD-SHELL, "test -s /tmp/sibur-transform-ready"]
-      interval: 2s
+      test: [CMD-SHELL, test -s /tmp/sibur-transform-ready]
+      interval: 3s
       timeout: 1s
-      retries: 15
-
-  # Публикация latest-значений шкафов во внешнюю SCADA предприятия.
-  # Топик/формат: pir4400/cr110/device/{cabinet}/rx → {"object": {output_key: value}}.
-  scada-publisher:
-    build: ./transform_service
-    profiles: [scada]
-    command: ["python", "-m", "service", "publish-scada"]
-    depends_on:
-      postgres:
-        condition: service_started
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      SCADA_MQTT_HOST: ${SCADA_MQTT_HOST:-157.22.196.227}
-      SCADA_MQTT_PORT: ${SCADA_MQTT_PORT:-13303}
-      SCADA_MQTT_USERNAME: ${SCADA_MQTT_USERNAME:-}
-      SCADA_MQTT_PASSWORD: ${SCADA_MQTT_PASSWORD:-}
-      SCADA_MQTT_TLS: ${SCADA_MQTT_TLS:-0}
-      SCADA_MQTT_CA_FILE: ${SCADA_MQTT_CA_FILE:-}
-      SCADA_MQTT_CLIENT_ID: ${SCADA_MQTT_CLIENT_ID:-sibur-scada-publisher}
-      SCADA_MQTT_QOS: ${SCADA_MQTT_QOS:-1}
-      SCADA_MQTT_RETAIN: ${SCADA_MQTT_RETAIN:-0}
-      SCADA_TOPIC_TEMPLATE: ${SCADA_TOPIC_TEMPLATE:-pir4400/cr110/device/{cabinet}/rx}
-      SCADA_PUBLISH_INTERVAL: ${SCADA_PUBLISH_INTERVAL:-5}
-      SCADA_METADATA_REFRESH_INTERVAL: ${SCADA_METADATA_REFRESH_INTERVAL:-60}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    restart: unless-stopped
-    stop_grace_period: 20s
-    init: true
-    mem_limit: 256m
-    pids_limit: 64
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    read_only: true
-    tmpfs: [/tmp]
-
-  # Отправка измерений в Vertica предприятия через Kafka (топик measurements).
-  vertica-publisher:
-    build: ./transform_service
-    profiles: [vertica]
-    command: ["python", "-m", "service", "publish-vertica"]
-    depends_on:
-      postgres:
-        condition: service_started
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      VERTICA_KAFKA_BOOTSTRAP: ${VERTICA_KAFKA_BOOTSTRAP:-157.22.196.227:13301}
-      VERTICA_KAFKA_TOPIC: ${VERTICA_KAFKA_TOPIC:-measurements}
-      VERTICA_PUBLISH_INTERVAL: ${VERTICA_PUBLISH_INTERVAL:-5}
-      VERTICA_METADATA_REFRESH_INTERVAL: ${VERTICA_METADATA_REFRESH_INTERVAL:-60}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    restart: unless-stopped
-    stop_grace_period: 20s
-    init: true
-    mem_limit: 256m
-    pids_limit: 64
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    read_only: true
-    tmpfs: [/tmp]
-
-  # Демо-брокер и демо-БД transform'а — самодостаточное демо без эмулятора
-  # (docker compose --profile transform-demo up). На стенде не используются.
-  mqtt:
-    image: eclipse-mosquitto:2.0
-    profiles: [transform-demo]
-    volumes:
-      - ./transform_service/deploy/mosquitto-demo.conf:/mosquitto/config/mosquitto.conf:ro
-      - broker_data:/mosquitto/data
-    restart: unless-stopped
-
-  db:
-    image: postgres:16
-    profiles: [transform-demo]
-    environment:
-      POSTGRES_DB: templates
-      POSTGRES_USER: demo
-      POSTGRES_PASSWORD: local_demo_only
-    volumes:
-      - db_data:/var/lib/postgresql/data
-    healthcheck:
-      test: [CMD-SHELL, "pg_isready -U demo -d templates"]
-      interval: 2s
-      timeout: 3s
       retries: 20
 
-  # Пульт мониторинга (frontend + backend).
-  pult:
-    build:
-      context: .
-      dockerfile: pult/Dockerfile
-    profiles: [pult]
-    restart: unless-stopped
+  scada-publisher:
+    <<: *transform
+    profiles: [scada]
+    volumes: [./config/scada:/ca:ro]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    command: [python, -m, service, publish-scada]
     environment:
-      - CHIRPSTACK_API=${CHIRPSTACK_API:-chirpstack:8080}
-      - MQTT_HOST=${MQTT_HOST:-mosquitto}
-      - DATABASE_URL=${DATABASE_URL:-postgresql://telemetry:telemetry@postgres:5432/chirpstack}
-      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-      - CHIRPSTACK_TOKEN=${CHIRPSTACK_TOKEN:-}
-    volumes:
-      - ./emulator/research/api_token.txt:/app/research/api_token.txt:ro
-    ports:
-      - "8081:8080"
+      <<: *app-env
+      MEASUREMENT_MAX_AGE_SECONDS: ${MEASUREMENT_MAX_AGE_SECONDS}
+      SCADA_MQTT_HOST: ${SCADA_MQTT_HOST}
+      SCADA_MQTT_PORT: ${SCADA_MQTT_PORT}
+      SCADA_MQTT_USERNAME: ${SCADA_MQTT_USERNAME:-}
+      SCADA_MQTT_PASSWORD: ${SCADA_MQTT_PASSWORD:-}
+      SCADA_MQTT_TLS: ${SCADA_MQTT_TLS}
+      SCADA_MQTT_CA_FILE: ${SCADA_MQTT_CA_FILE:-}
+      SCADA_MQTT_CLIENT_ID: ${SCADA_MQTT_CLIENT_ID}
+      SCADA_MQTT_QOS: ${SCADA_MQTT_QOS:-1}
+      SCADA_TOPIC_TEMPLATE: ${SCADA_TOPIC_TEMPLATE}
+      SCADA_PUBLISH_INTERVAL: ${SCADA_PUBLISH_INTERVAL}
+      SCADA_METADATA_REFRESH_INTERVAL: ${SCADA_METADATA_REFRESH_INTERVAL:-60}
+
+  vertica-publisher:
+    <<: *transform
+    profiles: [vertica]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    command: [python, -m, service, publish-vertica]
+    environment:
+      <<: *app-env
+      MEASUREMENT_MAX_AGE_SECONDS: ${MEASUREMENT_MAX_AGE_SECONDS}
+      VERTICA_KAFKA_BOOTSTRAP: ${VERTICA_KAFKA_BOOTSTRAP}
+      VERTICA_KAFKA_TOPIC: ${VERTICA_KAFKA_TOPIC}
+      VERTICA_PUBLISH_INTERVAL: ${VERTICA_PUBLISH_INTERVAL}
+      VERTICA_METADATA_REFRESH_INTERVAL: ${VERTICA_METADATA_REFRESH_INTERVAL:-60}
 
 volumes:
-  # Имена закреплены за старыми проектами — данные БД и decoded выживают при миграции.
   postgresqldata:
-    name: lorawan-chirpstack_postgresqldata
+    name: ${POSTGRES_VOLUME}
   redisdata:
-    name: lorawan-chirpstack_redisdata
+    name: ${REDIS_VOLUME}
   decoded_data:
-    name: transform_service_decoded_data
-  broker_data:
-    name: transform_service_broker_data
-  db_data:
-    name: transform_service_db_data
-
-networks:
-  default:
-    name: sibur-stand
+    name: ${DECODED_VOLUME}
+  authority:
+  issuer-socket:
+  broker-tls:
+  chirpstack-config:

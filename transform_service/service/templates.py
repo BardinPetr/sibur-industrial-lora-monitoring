@@ -23,6 +23,7 @@ from .db_models import (
 from .fixtures import (
     ASSETS,
     BINDINGS,
+    DEMO_POSITIONS,
     DEVICE_SETTINGS,
     LAYOUTS,
     ROUTES,
@@ -301,14 +302,14 @@ def _validate_schema(engine):
     with engine.connect() as connection:
         inspector = inspect(connection)
         tables = set(inspector.get_table_names(schema="telemetry"))
-        if tables != EXPECTED_TABLES:
+        if not EXPECTED_TABLES.issubset(tables):
             raise RuntimeError(
                 "The telemetry schema must contain the seven diagram tables and device_setting; "
                 f"found {sorted(tables)}"
             )
         actual_columns = {
             table: {column["name"] for column in inspector.get_columns(table, schema="telemetry")}
-            for table in tables
+            for table in EXPECTED_TABLES
         }
         expected_columns = {
             table.name: {column.name for column in table.columns}
@@ -320,11 +321,18 @@ def _validate_schema(engine):
 
 def seed_demo(dsn):
     repo = PostgresTemplates(dsn)
-    schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-    with repo.engine.begin() as connection:
-        connection.exec_driver_sql(schema)
-    _validate_schema(repo.engine)
+    try:
+        schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+        with repo.engine.begin() as connection:
+            connection.exec_driver_sql(schema)
+        _validate_schema(repo.engine)
+        populate_demo(repo)
+    finally:
+        repo.engine.dispose()
 
+
+def populate_demo(repo):
+    """Insert the fixture into an already initialized database, without running DDL."""
     with repo.sessions.begin() as session:
         if session.scalar(select(func.count()).select_from(Template)):
             return
@@ -340,6 +348,8 @@ def seed_demo(dsn):
             session.add(location)
             session.flush()
             locations[code] = location
+        # ROOM is the simulator's route name for the room itself.
+        locations["ROOM"] = locations["CR110"]
 
         units = {code: Unit(code=code, name=name) for code, name in UNITS.items()}
         session.add_all(units.values())
@@ -376,7 +386,7 @@ def seed_demo(dsn):
                 parameter = Parameter(
                     parent_id=None,
                     version=1,
-                    code=parameter_code,
+                    code=DEMO_POSITIONS.get(output_key, output_key),
                     name=parameter_code,
                     data_type=DataKind(data_type),
                     unit_id=units[unit_code].id if unit_code else None,

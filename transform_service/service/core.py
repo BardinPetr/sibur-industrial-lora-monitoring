@@ -356,7 +356,9 @@ def decode_chirpstack(topic, value, fragments=None, payload=b""):
         raise Rejected("deviceInfo must be an object")
     device_name = device_info.get("deviceName")
     dev_eui = device_info.get("devEui")
-    if not isinstance(device_name, str) or IDENTIFIER.fullmatch(device_name) is None:
+    # ChirpStack supplies a display name. The device address is the verified DevEUI.
+    if (not isinstance(device_name, str) or not device_name.strip()
+            or len(device_name) > 255 or not device_name.isprintable()):
         raise Rejected("Invalid deviceInfo.deviceName")
     if not isinstance(dev_eui, str) or dev_eui.lower() != match.group(1).lower():
         raise Rejected("ChirpStack topic does not match deviceInfo.devEui")
@@ -542,7 +544,8 @@ class Transformer:
                 poll = route.poll_id or poll
             else:
                 route = self.templates.resolve(device, poll, event["observed_at"])
-            key = hashlib.sha256(f"{device}/{poll}/{event_id}".encode()).hexdigest()
+            identity = event.get("device_eui", device)
+            key = hashlib.sha256(f"{identity}/{poll}/{event_id}".encode()).hexdigest()
             digest = event.get("payload_sha256") or hashlib.sha256(payload).hexdigest()
             path = self.sink.root / "decoded" / f"{key}.json"
             database = self.templates if isinstance(self.templates, PostgresTemplates) else None

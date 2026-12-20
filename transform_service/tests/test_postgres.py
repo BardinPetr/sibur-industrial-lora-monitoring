@@ -11,6 +11,8 @@ from sqlalchemy import func, inspect, select
 from service.core import JsonSink, Transformer
 from service.db_models import DeviceSetting, Measurement
 from service.fixtures import MESSAGES
+from service.integrations.metadata import MetadataCache
+from service.addressing import topic_for
 from service.templates import PostgresTemplates, seed_demo
 
 
@@ -18,10 +20,18 @@ from service.templates import PostgresTemplates, seed_demo
 class PostgresTests(unittest.TestCase):
     def test_version_cutover_and_retry_after_file_failure(self):
         repo = PostgresTemplates(os.environ["EMPTY_TEST_DATABASE_URL"])
+        self.addCleanup(repo.engine.dispose)
         with repo.engine.connect() as conn:
             self.assertFalse(inspect(conn).has_schema("telemetry"))
         seed_demo(repo.dsn)
         seed_demo(repo.dsn)
+        meta = MetadataCache(repo.engine)
+        meta.refresh()
+        self.assertIn("aghk.pir.4400.cr110.cc01", meta.paths)
+        self.assertIn("aghk.pir.4400.cr110", meta.paths)
+        topics = {topic_for(path, "{plant}{title}/{room}/device/{cabinet}/rx") for path in meta.paths}
+        self.assertIn("pir4400/cr110/device/room/rx", topics)
+        self.assertIn("pir4400/cr110/device/cc01/rx", topics)
         with repo.sessions.begin() as session:
             mapping = session.scalar(
                 select(DeviceSetting).where(
@@ -37,6 +47,11 @@ class PostgresTests(unittest.TestCase):
         )
         self.assertEqual(route.poll_id, "pc02-full")
         self.assertEqual(route.start, 0x0320)
+        # A renamed converter must resolve by DevEUI and keep the same address.
+        renamed = repo.resolve_setting(
+            "СИ-23, корпус 1, шкаф 04", "0011223344556602", 3, "2026-12-03T11:51:53+00:00"
+        )
+        self.assertEqual(renamed.asset_code, route.asset_code)
         with tempfile.TemporaryDirectory() as folder:
             sink = JsonSink(folder)
             transformer = Transformer(repo, sink)

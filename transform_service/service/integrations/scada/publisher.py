@@ -1,4 +1,4 @@
-"""Periodically publish a full latest-value snapshot for every cabinet."""
+"""Publish a fresh snapshot only when a cabinet receives new measurements."""
 import logging
 import os
 import signal
@@ -53,7 +53,7 @@ def run():
         raise ValueError("SCADA_MQTT_QOS must be 0, 1 or 2")
     retain = os.getenv("SCADA_MQTT_RETAIN", "0") == "1"
     topic_template = os.getenv(
-        "SCADA_TOPIC_TEMPLATE", "pir4400/cr110/device/{cabinet}/rx"
+        "SCADA_TOPIC_TEMPLATE", "{plant}{title}/{room}/device/{cabinet}/rx"
     )
     if "{cabinet}" not in topic_template:
         raise ValueError("SCADA_TOPIC_TEMPLATE must contain {cabinet}")
@@ -85,8 +85,12 @@ def run():
         while not stopping.is_set():
             try:
                 cabinets = repository.get_latest_by_cabinet(time.monotonic())
-                publish(client, cabinets, topic_template, qos, retain)
-                pipeline_stats.incr("scada_published", sum(len(v) for v in cabinets.values()))
+                repository.validate_routes(topic_template)
+                for cabinet, values in cabinets.items():
+                    publish(client, {cabinet: values}, topic_template, qos, retain)
+                    repository.confirm([repository.pending[cabinet, key] for key in values
+                                        if (cabinet, key) in repository.pending])
+                    pipeline_stats.incr("scada_published", len(values))
                 pipeline_stats.heartbeat("scada")
             except Exception:
                 log.exception("SCADA publishing cycle failed; will retry")

@@ -47,19 +47,18 @@ export default function Data() {
         <div className="scroll">
           <table>
             <thead>
-              <tr><th>время</th><th>шкаф</th><th>параметр</th><th>значение</th><th>ед.</th></tr>
+              <tr><th>время</th><th>тег точки</th><th>значение</th><th>ед.</th></tr>
             </thead>
             <tbody>
               {shown.map((r) => (
                 <tr key={r.id}>
                   <td className="mono">{fmtTime(r.time)}</td>
-                  <td>{r.location}</td>
-                  <td>{r.parameter}</td>
+                  <td className="mono" title={r.parameter}>{r.tag}</td>
                   <td className="mono">{fmtVal(r.value)}</td>
                   <td>{r.unit || ''}</td>
                 </tr>
               ))}
-              {!shown.length && <tr><td colSpan={5}>Ждём данные…</td></tr>}
+              {!shown.length && <tr><td colSpan={4}>Ждём данные…</td></tr>}
             </tbody>
           </table>
         </div>

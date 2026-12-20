@@ -27,17 +27,17 @@ class RegisterMapTests(unittest.TestCase):
     def test_parses_anchors_and_expands_typed_fields(self):
         parsed = parse_map_yaml("enterprise-a.yaml", MAP_YAML.encode())
 
-        self.assertEqual(parsed.code, "enterprise_a")
+        self.assertEqual(parsed.settings, parse_map_yaml("Карта № 2.yaml", MAP_YAML.encode()).settings)
         self.assertEqual(parsed.word_order, "high_first")
         self.assertEqual(len(parsed.settings), 2)
 
         station, cabinet = parsed.settings
-        self.assertEqual((station.asset_code, station.asset_type), ("STATION", "plant"))
-        self.assertEqual([field.output_key for field in station.fields], ["temp_supply", "pump_run"])
+        self.assertEqual([field.name for field in station.fields], ["TEMP_SUPPLY", "PUMP_RUN"])
+        self.assertEqual([field.bit for field in station.fields], [None, 0])
         self.assertEqual(station.fields[0].source, "def convert(words, order):\n    return read_s16(words[0])\n")
         self.assertEqual((station.fields[1].data_type, station.fields[1].raw_data_type),
                          ("boolean", "uint16"))
-        self.assertEqual(cabinet.asset_code, "CC02")
+        self.assertEqual(cabinet.start_reg, 256)
         self.assertEqual(cabinet.fields[1].word_count, 2)
         self.assertEqual(cabinet.fields[1].source,
                          "def convert(words, order):\n    return read_u32(words, order)\n")
