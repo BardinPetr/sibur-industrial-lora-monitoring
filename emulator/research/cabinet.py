@@ -4,9 +4,13 @@ import random
 import struct
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from sibur_chirpstack.modbus import parse_request, build_response, ModbusError  # noqa: E402
-from sibur_chirpstack.vega import build_frames  # noqa: E402
+if __package__ == "emulator.research":
+    from ..sibur_chirpstack.modbus import parse_request, build_response, ModbusError
+    from ..sibur_chirpstack.vega import build_frames
+else:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    from sibur_chirpstack.modbus import parse_request, build_response, ModbusError
+    from sibur_chirpstack.vega import build_frames
 
 
 # Стартовые значения регистров: физически правдоподобные, в диапазоне карты (uint16 не уходит в минус).
@@ -24,6 +28,10 @@ INITIAL_VALUES = {
     "pc02-full": [2298, 4510, 4, 11, 0, 1, 0, 98, 381, 221, 49, 8, 0, 0, 1],
 }
 
+# Sample engineering values for an imported map. Register addresses, widths and
+# multipliers come from the room. Boolean inputs start in the inactive state.
+SAMPLES = {"°C": 23.5, "%": 46, "мг/м³": 0.015, "мм рт. ст.": 752, "Вт": 375, "кВт·ч": 860}
+
 
 class Cabinet:
     def __init__(self, device_id, cfg, slave=1, seed=None):
@@ -34,11 +42,28 @@ class Cabinet:
         self.registers = {}
         self.analog = set()
         for s in self.settings:
+            if "fields" in s:
+                self._init_block(s)
+                continue
             initial = INITIAL_VALUES.get(s["poll_id"], [0] * s["count"])
             for i, a in enumerate(range(s["start_address"], s["start_address"] + s["count"])):
                 self.registers[a] = initial[i] & 0xFFFF
                 if "flag" not in s["poll_id"]:
                     self.analog.add(a)
+
+    def _init_block(self, poll):
+        base = poll["start_address"]
+        self.registers.update(dict.fromkeys(range(base, base + poll["count"]), 0))
+        for offset, raw, scale, unit in poll["fields"]:
+            address = base + offset
+            maximum = {"uint32": 0xffffffff, "uint16": 65535, "int16": 32767}[raw]
+            value = round(min(maximum, SAMPLES.get(unit, 1) / scale))
+            if raw == "uint32":
+                self.registers[address] = value >> 16
+                address += 1
+            self.registers[address] = value & 0xffff
+            if self.registers[address] < 32767:
+                self.analog.add(address)
 
     def tick(self):
         # Регистры uint32 (мощность, энергия) собираются из двух слов: выход за 0 или 65535
@@ -53,7 +78,8 @@ class Cabinet:
 
     def periodic_frames(self, max_chunk=39):
         """[(номер настройки, poll_id, [кадры Вега])] — один полный цикл опроса."""
-        return [(i, s["poll_id"], build_frames(i, self.poll_data(i), max_chunk)) for i, s in enumerate(self.settings)]
+        return [(s.get("setting", i), s["poll_id"], build_frames(s.get("setting", i), self.poll_data(i), max_chunk))
+                for i, s in enumerate(self.settings)]
 
     def handle_modbus(self, frame):
         """Ответ RTU или None (чужой адрес ведомого / битый CRC — настоящий ведомый промолчит)."""

@@ -370,7 +370,7 @@ def populate_demo(repo, *, device_euis=None, topic_template="{plant}{title}/{roo
         device_euis = device_euis or {}
         conflict = session.scalar(select(DeviceSetting.device_eui).where(
             DeviceSetting.device_eui.in_(device_euis.values()), DeviceSetting.valid_to.is_(None),
-            DeviceSetting.map_sha256 != "fixture",
+            DeviceSetting.map_sha256.notin_(("fixture", "simulator")),
         ))
         if conflict:
             raise TemplateUnavailable(f"DevEUI {conflict} уже привязан к своей карте. Привязка сохранена.")

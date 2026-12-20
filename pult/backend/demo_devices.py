@@ -7,6 +7,10 @@ from fastapi import HTTPException
 
 from transform_service.service.templates import PostgresTemplates, TemplateUnavailable, populate_demo
 from sibur_chirpstack import provision
+if __package__:
+    from .simulator_map import bind_room
+else:
+    from simulator_map import bind_room
 
 DEVICES = {"0011223344556601": "si23-demo-a", "0011223344556602": "si23-demo-b"}
 PROFILE = "sibur-demo-si23"
@@ -33,7 +37,7 @@ def ensure_map():
         repo.engine.dispose()
 
 
-def prepare(client, tenant):
+def prepare(client, tenant, room_id=None):
     app = client.find_application(tenant, provision.APP_NAME)
     profile = client.find_device_profile(tenant, PROFILE)
     existing = set()
@@ -46,10 +50,15 @@ def prepare(client, tenant):
                     or not _simulator_tags(device.tags)):
                 raise HTTPException(409, f"DevEUI {eui} занят другим устройством. Его ключи не изменены.")
             existing.add(eui)
-    room = ensure_map()
+    if room_id is None:
+        room, settings = ensure_map(), None
+    else:
+        room, settings = bind_room(room_id, DEVICES)
     app = app or client.ensure_application(tenant, provision.APP_NAME)
     devices = []
     for eui, name in DEVICES.items():
+        if settings is not None and not settings[eui]:
+            continue
         if eui not in existing:
             if not profile:
                 profile = client.ensure_device_profile(provision.si23_profile(tenant, name=PROFILE))
@@ -61,4 +70,6 @@ def prepare(client, tenant):
             key = secrets.token_hex(16)
             client.set_otaa_keys(eui, key, create_only=True)
         devices.append(dict(dev_eui=eui, join_eui="0000000000000000", app_key=key))
+        if settings is not None:
+            devices[-1].update(device_id=name, settings=settings[eui])
     return devices, room

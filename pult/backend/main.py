@@ -180,7 +180,10 @@ def gateways_add(body: GatewayIn):
 
 @app.get("/api/gateways/kit-options")
 def gateway_options():
-    return gateway_download.options()
+    from simulator_map import rooms
+    options = gateway_download.options()
+    options["rooms"] = rooms() if options["local"] and options["enabled"] else []
+    return options
 
 
 @app.post("/api/gateways/{gateway_id}/kit")

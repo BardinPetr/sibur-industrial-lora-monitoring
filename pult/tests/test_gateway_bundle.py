@@ -8,7 +8,7 @@ import tarfile
 import unittest
 from unittest.mock import patch
 
-from emulator.run_bundle import local_port, unpack
+from emulator.run_bundle import local_port, room_polls, unpack
 from gateway import package
 
 EUI = "0102030405060708"
@@ -52,6 +52,27 @@ class StationBundleTest(unittest.TestCase):
         self.assertEqual(unpack(path, self.work), EUI)
         self.assertFalse((self.work / "start.sh").exists())
         self.assertEqual(json.loads((self.work / "devices.json").read_text()), devices)
+
+    def test_room_kit_uses_its_own_registers_and_setting_numbers(self):
+        from emulator.research.cabinet import Cabinet
+        poll = dict(setting=16, start_address=256, count=4, poll_id="sim-17",
+                    fields=[[0, "int16", 0.01, "°C"], [1, "uint32", 0.01, "кВт·ч"]])
+        eui = "0011223344556601"
+        devices = [dict(dev_eui=eui, device_id="si23-demo-a", settings=[poll])]
+        path = self.work / "room.tar.gz"
+        path.write_bytes(self.bundle(devices=devices))
+        with patch("emulator.run_bundle.POLLS", self.work / "absent.json"):
+            self.assertEqual(unpack(path, self.work), EUI)
+        cfg = json.loads((self.work / "polls.json").read_text())["devices"][eui]
+        cab = Cabinet(cfg["device_id"], cfg)
+        number, _, frames = cab.periodic_frames()[0]
+        self.assertEqual((number, frames[0][1]), (16, 16))
+        self.assertEqual(cab.registers, {256: 2350, 257: 1, 258: 20464, 259: 0})
+        cab.tick()
+        self.assertEqual((cab.registers[257], cab.registers[259]), (1, 0))
+        for invalid in ({"setting": 0}, {"count": 2}, {"start_address": 65534}):
+            with patch.dict(poll, invalid), self.assertRaises(ValueError):
+                room_polls(devices)
 
     def test_second_station_changes_only_local_udp_binding(self):
         config = self.work / "bridge.toml"

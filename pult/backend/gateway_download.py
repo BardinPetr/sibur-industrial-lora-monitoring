@@ -8,7 +8,7 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from gateway.package import build_bundle, MACHINES, CERTS
 from gateway.releases import VERSION
@@ -21,6 +21,7 @@ issuing = Lock()
 class Download(BaseModel):
     arch: str
     simulator: bool = False
+    room_id: StrictInt | None = None
 
 
 def options():
@@ -58,6 +59,8 @@ def credentials(eui):
 
 def download(client, eui, body):
     config = options()
+    if body.room_id is not None and not body.simulator:
+        raise HTTPException(400, "Карту можно выбрать только для локального симулятора.")
     if not re.fullmatch(r"[a-f0-9]{16}", eui) or body.arch not in MACHINES:
         raise HTTPException(400, "Проверьте Gateway ID и архитектуру.")
     if body.simulator and not config["local"]:
@@ -73,12 +76,14 @@ def download(client, eui, body):
         headers = {}
         if body.simulator:
             from demo_devices import prepare
-            devices, room = prepare(client, gateway.gateway.tenant_id)
+            devices, room = prepare(client, gateway.gateway.tenant_id, body.room_id)
             headers["X-Simulator-Room"] = room
         payload = build_bundle(eui, config["host"], config["port"], body.arch, certs, devices)
     finally:
         issuing.release()
     mode = "sim" if body.simulator else "bs"
+    if body.room_id is not None:
+        mode += f"-{room}"
     filename = f"{mode}-{eui}-{body.arch}.tar.gz"
     log.info("Issued gateway kit %s", filename)
     return Response(payload, media_type="application/gzip", headers={

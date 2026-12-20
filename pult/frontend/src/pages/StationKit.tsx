@@ -11,12 +11,14 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
   const [sim, setSim] = useState(false)
   const [file, setFile] = useState('')
   const [room, setRoom] = useState<string | null>(null)
+  const [target, setTarget] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
     api.kitOptions().then(c => {
       setConfig(c)
       setSim(c.local)
+      setTarget(c.rooms.length ? '' : 'demo')
       setArch(c.local ? 'amd64' : '')
     }).catch(e => setError(e.message))
   }, [])
@@ -28,7 +30,7 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
   async function download() {
     setBusy(true); setFile(''); setError('')
     try {
-      const kit = await api.downloadKit(id, arch, sim)
+      const kit = await api.downloadKit(id, arch, sim, sim && target !== 'demo' ? Number(target) : undefined)
       setRoom(kit.room)
       setFile(kit.file)
     } catch (e: any) {
@@ -46,7 +48,19 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
         <label><input type="radio" name="mode" checked={!sim} onChange={() => select(false)} disabled={busy} /> Базовая станция</label>
         <label><input type="radio" name="mode" checked={sim} onChange={() => select(true)} disabled={busy} /> Локальный симулятор</label>
       </div>}
-      {sim ? <p>Все БС этого стенда используют одну пару тестовых устройств. При смене БС остановите прежний симулятор и запустите новый архив. Карта и ключи устройств сохранятся.</p>
+      {sim ? <>
+        {config.rooms.length > 0 && <div className="field">
+          <label htmlFor="kit-room">Карта для симулятора</label>
+          <select id="kit-room" value={target} disabled={busy}
+            onChange={e => { setTarget(e.target.value); setFile(''); setError('') }}>
+            <option value="">Выберите помещение</option>
+            {config.rooms.map(r => <option key={r.id} value={r.id}>{r.path} · {r.blocks} опросов · {r.points} точек</option>)}
+            <option value="demo">Отдельная тестовая карта</option>
+          </select>
+        </div>}
+        {target === 'demo' ? <p>Пульт подготовит отдельную тестовую карту со своими тегами.</p>
+          : target && <p>Пульт привяжет тестовые СИ-23 к выбранной карте. После запуска показания пойдут под тегами этого помещения в подключённые системы.</p>}
+      </>
         : <>
           {config.local && <div className="warn">MQTT доступен только на этом компьютере. Для удалённой БС укажите адрес сервера в сети БС в MQTT_TLS_BIND и MQTT_SERVER_NAME до выпуска архива.</div>}
           <p>На БС выполните <code>uname -m</code> и выберите результат. В архиве будут программа для Linux, настройки, сертификаты и инструкция. Docker на БС не нужен.</p>
@@ -61,7 +75,7 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
               <option key={key} value={key}>{machine} · {labels[key]}</option>)}
           </select>
         </div>
-        <button className="btn" onClick={download} disabled={!arch || busy || !config.enabled}>
+        <button className="btn" onClick={download} disabled={!arch || (sim && !target) || busy || !config.enabled}>
           {busy ? 'Выпускаем сертификат…' : 'Скачать архив'}
         </button>
       </div>
@@ -70,8 +84,8 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
     </>}
     {error && <div className="msg err" role="alert">{error}</div>}
     {file && <div className="msg ok" role="status">{sim ? <>
-      {room && <div>Помещение симулятора — <b>{room}</b>. {room.toUpperCase() !== 'CR110' && 'У него свои теги и темы MQTT. На экране CR110 эти данные не появятся.'}</div>}
-      Запустите из корня репозитория, подставив путь к скачанному архиву.
+      {room && <div>Помещение симулятора — <b>{room}</b>.</div>}
+      Остановите прежний симулятор (Ctrl+C). Запустите новый архив из корня репозитория.
       <code className="kit-command">./scripts/run-local-bs.sh ~/Downloads/{file}</code>
     </> : <>Перенесите {file} на станцию. Распакуйте в /opt и откройте README.txt. Адрес для Packet Forwarder — 127.0.0.1, оба порта — 1700.</>}</div>}
   </section>

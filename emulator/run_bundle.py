@@ -21,6 +21,33 @@ ROOT = Path(__file__).resolve().parent
 POLLS = ROOT / "configuration/polls.json"
 
 
+def room_polls(devices):
+    """Only take data from the archive, never code or paths."""
+    plan = {}
+    for device in devices:
+        eui, settings = device["dev_eui"], device["settings"]
+        if (not re.fullmatch("[0-9a-f]{16}", eui) or eui in plan
+                or not isinstance(settings, list) or not 1 <= len(settings) <= 256):
+            raise ValueError("Неверное устройство в карте опросов")
+        seen = set()
+        for poll in settings:
+            number, start, count = poll["setting"], poll["start_address"], poll["count"]
+            if (type(number) is not int or not 16 <= number <= 255 or number in seen
+                    or type(count) is not int or not 1 <= count <= 125
+                    or type(start) is not int or not 0 <= start <= 65536 - count
+                    or not isinstance(poll["fields"], list) or len(poll["fields"]) > count):
+                raise ValueError("Неверный диапазон опроса")
+            seen.add(number)
+            for offset, raw, scale, unit in poll["fields"]:
+                if (raw not in ("int16", "uint16", "uint32") or type(offset) is not int
+                        or not 0 <= offset < count - (raw == "uint32")
+                        or type(scale) not in (int, float) or not 0 < scale < float("inf")
+                        or (unit is not None and not isinstance(unit, str))):
+                    raise ValueError("Неверный параметр в карте опросов")
+        plan[eui] = dict(device_id=device["device_id"], settings=settings)
+    return {"devices": plan}
+
+
 def unpack(path, work):
     # Never extract paths or follow links supplied by a tar file.
     allowed = {BINARY, "manifest.json", "devices.json", "bridge.toml", *("certs/" + f for f in CERTS)}
@@ -31,7 +58,7 @@ def unpack(path, work):
             directory, _, name = member.name.partition("/")
             root = root or directory
             if (index >= 24 or directory != root or not re.fullmatch("bs-[0-9a-f]{16}", root)
-                    or member.size > (24 << 20 if name == BINARY else 65536)
+                    or member.size > (24 << 20 if name == BINARY else 1 << 20 if name == "devices.json" else 65536)
                     or member.size < 0 or not (member.isfile() or member.isdir())):
                 raise ValueError("Неверная структура архива")
             if name in allowed:
@@ -51,7 +78,9 @@ def unpack(path, work):
             or found["bridge.toml"] != bridge_config(eui, host, port)):
         raise ValueError("Конфигурация моста не соответствует локальному комплекту")
     devices = json.loads(found["devices.json"])
-    if {d["dev_eui"] for d in devices} != set(json.loads(POLLS.read_text())["devices"]):
+    if any("settings" in d for d in devices):
+        (work / "polls.json").write_text(json.dumps(room_polls(devices)))
+    elif {d["dev_eui"] for d in devices} != set(json.loads(POLLS.read_text())["devices"]):
         raise ValueError("Набор датчиков отличается от карты симулятора")
     (work / "certs").mkdir()
     for name in allowed:
@@ -109,10 +138,11 @@ def run(work, eui):
         else:
             raise SystemExit("Нет соединения с MQTT. Проверьте сервер и сертификат. " + log.read_text()[-500:])
         print("MQTT подключён. Интервал опроса 15 секунд. Остановка — Ctrl+C.", flush=True)
+        polls = work / "polls.json"
         simulator = subprocess.Popen([
             sys.executable, "-B", "-u", str(ROOT / "research/sim.py"), "--host", "127.0.0.1",
             "--port", str(port), "--gw-eui", eui, "--devices-file", str(work / "devices.json"),
-            "--polls", str(POLLS), "--cabinet", "--interval", "15"
+            "--polls", str(polls if polls.exists() else POLLS), "--cabinet", "--interval", "15"
         ], cwd=ROOT, start_new_session=True)
         while simulator.poll() is None:
             if bridge.poll() is not None:

@@ -106,6 +106,46 @@ class ReviewTests(unittest.TestCase):
             review.apply(selected)
             self.assertEqual({row["status"] for row in review.preview(draft)["rows"]}, {"same"})
 
+    def test_simulator_uses_imported_instances_without_overwriting_another_device(self):
+        import simulator_map
+        import psycopg
+        from emulator.run_bundle import room_polls
+        from service.templates import PostgresTemplates
+        with patch.object(rooms.db, "DATABASE_URL", DSN), patch.dict(os.environ, DATABASE_URL=DSN):
+            room = None
+            for kind in ("enterprise", "plant", "workshop", "room"):
+                room = st.create_location(DSN, room, uuid4().hex[:8], kind, kind)["id"]
+            original = load_map((Path(__file__).parent / "fixtures/cr110.yaml").read_bytes())
+            draft = review.Draft(room_id=room, groups=original.groups)
+            preview = review.preview(draft)
+            review.apply(review.Selection(**draft.model_dump(), token=preview["token"],
+                         selected=[r["name"] for r in preview["rows"]]))
+            info = next(r for r in simulator_map.rooms() if r["id"] == room)
+            self.assertEqual((info["blocks"], info["points"]), (20, 138))
+            radios = {"0011223344556601": "si23-demo-a", "0011223344556602": "si23-demo-b"}
+            code, plan = simulator_map.bind_room(room, radios)
+            self.assertEqual(code, info["code"])
+            self.assertEqual(simulator_map.bind_room(room, radios), (code, plan))
+            devices = [dict(dev_eui=eui, device_id=radios[eui], settings=plan[eui]) for eui in radios]
+            config = room_polls(devices)["devices"]
+            repo = PostgresTemplates(DSN)
+            self.addCleanup(repo.engine.dispose)
+            points = 0
+            for eui, device in config.items():
+                self.assertEqual(len(device["settings"]), 10)
+                for poll in device["settings"]:
+                    route = repo.resolve_setting(radios[eui], eui, poll["setting"], "now")
+                    self.assertEqual((route.start, route.count), (poll["start_address"], poll["count"]))
+                    points += len(route.parameters)
+            self.assertEqual(points, 138)
+            with psycopg.connect(DSN) as conn:
+                instance = conn.execute("SELECT instance_id FROM telemetry.device_setting "
+                                        "WHERE map_sha256='simulator' LIMIT 1").fetchone()[0]
+            st.bind_device(DSN, "0101010101010101", "other", 0, instance)
+            with self.assertRaises(HTTPException) as error:
+                simulator_map.bind_room(room, radios)
+            self.assertEqual(error.exception.status_code, 409)
+
     def test_diff_cutover_noop_and_stale_selection(self):
         with patch.object(rooms.db, "DATABASE_URL", DSN):
             root = rooms.structure_add(rooms.LocationIn(code=uuid4().hex, name="Завод", type="enterprise"))

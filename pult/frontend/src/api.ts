@@ -12,6 +12,7 @@ export type Gateway = { gateway_id: string; name: string; last_seen: string | nu
 export type KitOptions = {
   host: string; port: number; local: boolean; enabled: boolean; version: string
   architectures: Record<string, string>
+  rooms: { id: number; code: string; path: string; blocks: number; points: number }[]
 }
 
 export type Device = {
@@ -194,23 +195,25 @@ export const api = {
   health: () => req<Health>('/api/health'),
   gateways: () => req<Gateway[]>('/api/gateways'),
   kitOptions: () => req<KitOptions>('/api/gateways/kit-options'),
-  downloadKit: async (id: string, arch: string, simulator: boolean) => {
+  downloadKit: async (id: string, arch: string, simulator: boolean, roomId?: number) => {
     const r = await fetch(`/api/gateways/${id}/kit`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gateway-Download': '1' },
-      body: JSON.stringify({ arch, simulator }),
+      body: JSON.stringify({ arch, simulator, room_id: roomId }),
     })
     if (!r.ok) {
       const error = await r.json().catch(() => null)
       throw new Error(error?.detail || 'Не удалось создать архив. Проверьте журнал пульта.')
     }
     const a = document.createElement('a')
-    a.download = `${simulator ? 'sim' : 'bs'}-${id}-${arch}.tar.gz`
+    const room = r.headers.get('X-Simulator-Room')
+    const mode = roomId && room ? `sim-${room}` : simulator ? 'sim' : 'bs'
+    a.download = `${mode}-${id}-${arch}.tar.gz`
     a.href = URL.createObjectURL(await r.blob())
     document.body.appendChild(a)
     a.click()
     a.remove()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000)
-    return { file: a.download, room: r.headers.get('X-Simulator-Room') }
+    return { file: a.download, room }
   },
   addGateway: (gateway_id: string, name?: string) =>
     req<Mutation>('/api/gateways', post('/api/gateways', { gateway_id, name })),
