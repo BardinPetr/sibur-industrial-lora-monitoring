@@ -142,7 +142,9 @@ class Instance(Base):
     location_id: Mapped[int] = mapped_column(ForeignKey(f"{SCHEMA}.location.id"), nullable=False)
     template_id: Mapped[int] = mapped_column(ForeignKey(f"{SCHEMA}.template.id"), nullable=False)
     modbus_base_address: Mapped[int] = mapped_column(Integer, nullable=False)
-    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # seed-demo uses PostgreSQL -infinity. Filter in SQL, don't ask psycopg to
+    # turn that sentinel into a Python datetime when loading a route.
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, deferred=True)
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -189,7 +191,9 @@ class DeviceSetting(Base):
     word_order: Mapped[str] = mapped_column(Text, nullable=False)
     map_name: Mapped[str] = mapped_column(Text, nullable=False)
     map_sha256: Mapped[str] = mapped_column(Text, nullable=False)
-    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # seed-demo uses PostgreSQL -infinity. Filter in SQL, don't ask psycopg to
+    # turn that sentinel into a Python datetime when loading a route.
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, deferred=True)
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

@@ -1,0 +1,76 @@
+.ent { display:grid; grid-template-columns:minmax(255px, 22%) minmax(0, 1fr); gap:14px; align-items:start; overflow-wrap:anywhere }
+.ent-content, .ent-form { margin:0; border:none; padding:0; min-width:0 }
+.ent-row { display:flex; flex-wrap:wrap; gap:7px; align-items:center }
+.ent .ent-row h2, .ent-title, .ent-block > .ent-row:first-child > button { margin:0 auto 0 0 }
+.ent .ent-title h2 { font-size:20px }
+.ent small { display:block; font-size:12px; color:var(--muted) }
+.ent-body, .ent-title, .ent-block { min-width:0 }
+.ent-link, .ent-tree button:not(.btn) { border:none; background:none; padding:0; text-align:left; overflow-wrap:anywhere }
+.ent-link { color:var(--primary); font-weight:500; cursor:pointer }
+.ent-link:hover { text-decoration:underline }
+.ent-tree { padding:12px; position:sticky; top:10px }
+.ent-tree .btn, .ent-block .btn { font-size:13px; padding:5px 8px }
+.ent-tree input { width:100%; margin-top:12px }
+.ent-tree ul { margin:0; padding:0; list-style:none }
+.ent-tree > ul { overflow:auto; max-height:69vh; margin-top:10px }
+.ent-tree ul ul { padding-left:11px; margin-left:9px; border-left:1px solid var(--border) }
+.ent-tree li > div { display:flex; align-items:center; border-radius:6px; min-height:36px }
+.ent-tree li > div:hover { background:#f4f8fa }
+.ent-tree button.ent-toggle { flex:none; width:20px; text-align:center; color:var(--muted); min-height:32px }
+.ent-tree button.ent-pick { flex:1; padding:7px 5px 7px 0; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px }
+.ent-tree button.ent-pick:only-child { padding-left:20px }
+.ent-pick span { font-weight:500; flex:1; min-width:min(100%, 50px) }
+.ent-tree li > .ent-current, .ent-tree li > .ent-current:hover { background:#e1f4ef; color:#075e57 }
+.ent-path { display:flex; flex-wrap:wrap; gap:5px; font-size:13px; color:var(--muted); margin:0 0 10px }
+.ent-path button:not(:last-child)::after { content:' /'; padding-left:5px; color:var(--muted) }
+.ent-editing { border-color:#81b8b2 }
+.ent-room-actions { margin-top:12px; padding-top:12px; border-top:1px solid var(--border) }
+.ent-floor .ent-room-actions { padding-top:0; border-top:none }
+.ent-children, .ent-cabinets { display:grid; gap:8px; margin-top:12px }
+.ent-children { grid-template-columns:repeat(auto-fill, minmax(min(100%, 195px), 1fr)) }
+.ent-children button, .ent-common, .ent-cabinets button {
+  background:white; border:1px solid var(--border); border-radius:8px; padding:12px; overflow-wrap:anywhere;
+}
+.ent-children button { text-align:left }
+.ent-children button b { display:block; margin-block:3px; font-size:16px }
+.ent-children button:hover, .ent-floor button[aria-pressed]:hover { background:#f5fbfb; border-color:#81b8b2 }
+.ent-room { display:grid; align-items:start; gap:14px; grid-template-columns:minmax(0, 1fr) minmax(440px, 1.25fr) }
+.ent-common { display:flex; flex-wrap:wrap; justify-content:space-between; margin-top:12px; width:100%; align-items:center }
+.ent-common span { font-size:12px; color:var(--muted) }
+.ent-floor h3 { font-size:13px; color:var(--muted); margin-top:16px; font-weight:500 }
+.ent-cabinets { grid-template-columns:repeat(auto-fill, minmax(81px, 1fr)); margin-top:7px }
+.ent-cabinets button { padding:8px 4px; display:flex; flex-direction:column; gap:3px; align-items:center }
+.ent-cabinets svg { color:#708699 }
+.ent-cabinets .ent-bound svg { color:var(--primary) }
+.ent-cabinets small { font-size:11px }
+.ent-floor button[aria-pressed=true] { border-color:var(--primary); background:#e9f7f5; color:#075e57 }
+.ent-block { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); display:grid; gap:10px; grid-template-columns:minmax(0, 1fr) }
+.ent-block b { font-size:14px }
+.ent-setting, .ent-preview { padding:10px; border-radius:7px; background:#f3f7fa }
+.ent-setting .ent-row { margin-top:6px; font-size:13px; gap:12px }
+.ent-preview .mono { display:block; margin-top:4px }
+.ent-scroll { max-height:47vh; overflow:auto }
+.ent-scroll thead th { position:sticky; top:0 }
+.ent-scroll td.mono { white-space:nowrap; font-size:12px }
+.ent-scroll td:first-child { min-width:125px }
+.ent-details .mono, .ent-details .btn, .ent-block .ent-link { font-size:13px }
+.ent-details h2 { scroll-margin-block:14px }
+.ent-error { color:#a83424 }
+.ent-form, .ent-form form { display:grid; gap:12px; grid-template-columns:minmax(0, 1fr); overflow-wrap:anywhere }
+.ent-form .ent-path, .ent-form .hint, .ent-form .msg { margin:0 }
+.ent-form .btn { justify-self:start }
+.ent-form .ent-scroll { max-height:33vh }
+.ent-form td input { width:95px }
+.ent-form td .ent-link { display:block; font-size:12px }
+.ent-form details summary { color:var(--primary); cursor:pointer; font-size:13px; margin-bottom:6px }
+.ent-fields { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap:10px }
+.ent-alert { padding:10px; background:#fff6dd; color:#824c12; border-radius:6px }
+@media (max-width:1180px) {
+  .ent-room { grid-template-columns:minmax(0, 1fr); gap:0 }
+  .ent-cabinets { max-height:260px; overflow:auto }
+}
+@media (max-width:850px) {
+  .ent { grid-template-columns:minmax(0, 1fr); gap:0 }
+  .ent-tree { position:static }
+  .ent-tree > ul { max-height:180px }
+}

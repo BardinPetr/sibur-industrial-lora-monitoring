@@ -513,7 +513,7 @@ class Transformer:
         self.timeout = timeout
         self.fragments = ChirpStackFragments()
 
-    def handle(self, topic, payload, *, retained=False, qos=1):
+    def handle(self, topic, payload, *, retained=False, qos=1, diagnostic=None):
         try:
             log.info(
                 "MQTT message received topic=%s qos=%d retained=%s payload_bytes=%d",
@@ -555,6 +555,10 @@ class Transformer:
                 device, poll, event.get("setting"), route.block_code, route.start,
                 route.count, route.word_order, route.layout_version, len(route.parameters),
             )
+            if diagnostic is not None:
+                diagnostic.update(asset=route.asset_code, start=route.start, count=route.count,
+                                  poll=poll, order=route.word_order, version=route.layout_version,
+                                  words=event.get("words"))
             if self.sink.check_replay(path, digest):
                 log.info("Duplicate event event_id=%s device=%s poll=%s", event_id, device, poll)
                 return "duplicate", path
@@ -592,6 +596,10 @@ class Transformer:
             )
             # Also handles a simultaneous write of the same event from another worker.
             self.sink.check_replay(path, digest)
+            if diagnostic is not None:
+                diagnostic["data"] = readings
             return "decoded", path
         except (Rejected, TemplateUnavailable) as error:
+            if diagnostic is not None:
+                diagnostic["error"] = str(error)[:512]
             return self.sink.reject(topic, payload, error)

@@ -164,6 +164,7 @@ services:
       MQTT_TLS_BIND: ${MQTT_TLS_BIND:?}
       WEB_BIND: ${WEB_BIND:?}
       MQTT_HOST: mosquitto
+      PULT_DIAGNOSTICS_TOPIC: sibur/pult/transform
     volumes:
       - ./data/secrets:/credentials:ro
       - ./data/issuer:/run/issuer:ro
@@ -186,6 +187,7 @@ services:
     environment:
       <<: *app-env
       MQTT_HOST: mosquitto
+      PULT_DIAGNOSTICS_TOPIC: sibur/pult/transform
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID}
       TEMPLATE_BACKEND: postgres
       OUTPUT_DIR: /data

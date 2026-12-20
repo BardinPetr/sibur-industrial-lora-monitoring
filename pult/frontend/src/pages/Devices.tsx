@@ -89,7 +89,7 @@ export default function Devices() {
           </div>
           <div className="field">
             <label>Ключ (32 hex)</label>
-            <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="412cd75b6b82a46bd399c9a9de95bf11" />
+            <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="32 шестнадцатеричных знака" />
           </div>
           <button className="btn" disabled={busy || !ready} onClick={bind}>Привязать</button>
         </div>

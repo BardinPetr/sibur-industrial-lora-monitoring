@@ -28,6 +28,9 @@ import gateway_download
 import live
 import structure as st
 from map_import import MAX_MAP_SIZE, MapImportError, import_device_map, preview_device_map
+from rooms import router as rooms_router
+from catalog import router as catalog_router
+from map_review import router as maps_router
 
 # ---------- клиент ChirpStack (лениво, пересоздаём при смене ключа) ----------
 _cs: Optional[ChirpStackAPI] = None
@@ -80,6 +83,11 @@ def _cs_err(e: ChirpStackError) -> HTTPException:
 
 
 app = FastAPI(title="Пульт ChirpStack", docs_url=None, redoc_url=None)
+
+
+app.include_router(rooms_router)
+app.include_router(catalog_router)
+app.include_router(maps_router)
 
 
 @app.on_event("startup")
@@ -339,6 +347,14 @@ def measurements(limit: int = 100, after: Optional[int] = None):
         raise HTTPException(503, f"БД недоступна: {e}")
 
 
+@app.get("/api/locations/{location_id}/latest")
+def latest(location_id: int, include_cabinets: bool = False):
+    try:
+        return dbm.latest(location_id, include_cabinets)
+    except psycopg.Error as error:
+        raise HTTPException(503, "Не удалось получить показания из БД") from error
+
+
 # ---------- живой поток ----------
 @app.websocket("/ws/live")
 async def ws_live(ws: WebSocket):
@@ -346,19 +362,19 @@ async def ws_live(ws: WebSocket):
     cursor, ev_cursor = 0, 0
     try:
         try:
-            head = dbm.measurements(limit=40)  # последние 40, по убыванию id
-            cursor = head[0]["id"] if head else dbm.last_id()
+            head = await asyncio.to_thread(dbm.measurements, limit=40)  # последние 40, по убыванию id
+            cursor = head[0]["id"] if head else await asyncio.to_thread(dbm.last_id)
             await ws.send_json({"kind": "measurements", "rows": list(reversed(head))})
-        except Exception as e:  # noqa: BLE001
+        except psycopg.Error as e:
             await ws.send_json({"kind": "error", "text": f"БД: {e}"})
         while True:
             await asyncio.sleep(1)
             try:
-                rows = dbm.measurements(after=cursor, limit=500)
+                rows = await asyncio.to_thread(dbm.measurements, after=cursor, limit=500)
                 if rows:
                     cursor = rows[-1]["id"]
                     await ws.send_json({"kind": "measurements", "rows": rows})
-            except Exception as e:  # noqa: BLE001
+            except psycopg.Error as e:
                 await ws.send_json({"kind": "error", "text": f"БД: {e}"})
             evs = live.drain(ev_cursor)
             if evs:
@@ -382,35 +398,8 @@ def _st(fn, *args):
         raise HTTPException(503, f"БД недоступна: {e}")
 
 
-class LocationIn(BaseModel):
-    parent_id: Optional[int] = None
-    code: str
-    name: str
-    type: str
-
-
 class RenameIn(BaseModel):
     name: str
-
-
-class ParameterIn(BaseModel):
-    code: str
-    name: str
-    raw_data_type: str
-    multiplier: float = 1.0
-    unit_code: Optional[str] = None
-    output_key: str
-
-
-class SlotIn(BaseModel):
-    parameter_id: int
-    modbus_offset: int
-
-
-class TemplateIn(BaseModel):
-    code: str
-    name: str
-    slots: list[SlotIn]
 
 
 class AssignIn(BaseModel):
@@ -425,16 +414,8 @@ class BindIn(BaseModel):
     setting_number: int
     instance_id: int
     word_order: str = "high_first"
-
-
-@app.get("/api/structure")
-def structure_get():
-    return _st(st.structure_tree)
-
-
-@app.post("/api/structure")
-def structure_add(body: LocationIn):
-    return _st(st.create_location, body.parent_id, body.code, body.name, body.type)
+    register_count: int | None = None
+    expected_setting_id: int | None = None
 
 
 @app.patch("/api/structure/{location_id}")
@@ -447,31 +428,9 @@ def structure_delete(location_id: int):
     return _st(st.delete_location, location_id)
 
 
-@app.get("/api/templates")
-def templates_get():
-    return _st(st.templates_list)
-
-
-@app.post("/api/templates")
-def templates_add(body: TemplateIn):
-    return _st(st.create_template, body.code, body.name,
-               [slot.model_dump() for slot in body.slots])
-
-
 @app.delete("/api/templates/{template_id}")
 def templates_delete(template_id: int):
     return _st(st.delete_template, template_id)
-
-
-@app.get("/api/parameters")
-def parameters_get():
-    return _st(st.parameters_list)
-
-
-@app.post("/api/parameters")
-def parameters_add(body: ParameterIn):
-    return _st(st.create_parameter, body.code, body.name, body.raw_data_type,
-               body.multiplier, body.unit_code, body.output_key)
 
 
 @app.post("/api/assignments")
@@ -488,7 +447,8 @@ def assignments_delete(instance_id: int):
 def bindings_add(body: BindIn):
     eui = norm_hex(body.device_eui, 16, "DevEUI")
     return _st(st.bind_device, eui, body.device_name, body.setting_number,
-               body.instance_id, body.word_order)
+               body.instance_id, body.word_order, body.register_count,
+               body.expected_setting_id if "expected_setting_id" in body.model_fields_set else ...)
 
 
 @app.delete("/api/bindings/{dev_eui}/{setting_number}")

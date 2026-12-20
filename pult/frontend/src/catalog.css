@@ -1,0 +1,62 @@
+.catalog { overflow-wrap: anywhere }
+.cat-row, .cat-controls, .cat-tabs { display: flex; align-items: center; gap: 8px }
+.cat-row { flex-wrap: wrap; justify-content: space-between; margin-block: 0 12px }
+.cat-row:last-child { margin-bottom: 0 }
+.cat-row > h2, .card .cat-row > h2 { margin: 0 }
+.cat-tabs { gap: 2px; padding: 3px; background: #e8eff3; border-radius: 7px; width: fit-content; flex-wrap: wrap }
+.catalog > .cat-tabs { margin-bottom: 14px }
+.cat-tabs button { font-size: 13px; font-weight: 500; border: 0; border-radius: 5px; background: transparent; padding: 5px 10px; color: var(--muted) }
+.cat-tabs button[aria-pressed=true] { color: var(--primary); background: white; box-shadow: 0 1px 3px #1a34431f }
+.cat-grid { display: grid; grid-template-columns: minmax(255px, 24%) minmax(0, 1fr); align-items: start; gap: 14px }
+.cat-library { position: sticky; top: 10px; padding: 12px }
+.cat-library > label:not(.field) { display: block; font-size: 13px; margin-block: 6px }
+.cat-list { max-height: 65vh; overflow-y: auto; margin-top: 10px; display: grid; gap: 3px; grid-template-columns: minmax(0, 1fr) }
+.cat-list button { background: white; border: 1px solid transparent; text-align: left; border-radius: 6px; padding: 9px; overflow-wrap: anywhere }
+.cat-list button:hover:not(:disabled) { background: #f3f7fa }
+.cat-list button[aria-pressed=true] { background: #e9f7f5; border-color: #9ed5ce; color: #075e57 }
+.catalog small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px }
+.cat-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 10px; margin-block: 10px 15px }
+.cat-fields > .hint { margin-bottom: 0; align-self: center }
+.cat-editor > .cat-fields { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+.cat-test .cat-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 230px)) }
+.cat-section { border-top: 1px solid var(--border); padding-block: 14px }
+.cat-section summary { cursor: pointer; color: var(--primary); font-weight: 500 }
+.cat-controls { gap: 4px }
+.cat-controls .btn { padding: 4px 8px; min-width: 29px; font-size: 14px }
+.cat-fields .cat-controls select { flex: 1 }
+.cat-fields .cat-controls .btn { padding: 7px 10px }
+.cat-op { display: grid; grid-template-columns: 2ch minmax(120px, 1fr) minmax(100px, 1fr) auto; align-items: center; gap: 10px; margin-bottom: 8px }
+.cat-op[draggable], .cat-table tr[draggable] { cursor: grab }
+.cat-editor textarea { width: 100%; resize: vertical; font-size: 13px }
+.cat-test { background: #f2f7f9; padding: 12px; border-radius: 8px; margin-bottom: 12px }
+.cat-test output { font-size: 17px; font-weight: 600; color: var(--primary) }
+.cat-usage { max-height: 32vh; overflow-y: auto; margin: 10px 0 }
+.cat-usage > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; padding-block: 6px; border-bottom: 1px solid var(--border) }
+.cat-link { color: #066960; padding: 0; background: none; border: 0; text-align: left; overflow-wrap: anywhere }
+.cat-link:hover { text-decoration: underline }
+.cat-dialog { color: inherit; border: 1px solid var(--border); width: min(94vw, 630px); max-height: 90vh; padding: 18px; border-radius: 10px; box-shadow: 0 18px 48px #132f4633 }
+.cat-dialog::backdrop { background: #0c202f60 }
+.cat-table { max-width: 100%; overflow-x: auto; margin-bottom: 12px }
+.cat-table td:not(:nth-child(2)) { width: 1%; overflow-wrap: normal }
+.cat-table td:nth-child(2) { min-width: 155px }
+.cat-table td input { width: 80px }
+.cat-table td small + button { font-size: 12px }
+.cat-map, .cat-bits { display: flex; gap: 3px; flex-wrap: wrap; margin-block: 8px 14px }
+.cat-map span, .cat-bits button { background: #e3f4f1; color: #0e6059; min-width: 30px; text-align: center; font-size: 12px; padding: 4px; border-radius: 4px; border: 1px solid transparent }
+.cat-map .free, .cat-bits button { background: white; color: var(--muted); border-color: var(--border) }
+.cat-map .bits, .cat-bits button:disabled { background: #e8eeff; color: #324e94; opacity: 1 }
+.cat-bits button:not(:disabled):hover { border-color: var(--primary); color: var(--primary) }
+@media (max-width: 1040px) {
+  .cat-editor > .cat-fields { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .cat-grid { grid-template-columns: minmax(230px, 26%) minmax(0, 1fr) }
+}
+@media (max-width: 850px) {
+  .cat-grid { grid-template-columns: minmax(0, 1fr); gap: 0 }
+  .cat-library { position: static }
+  .cat-library .cat-list { max-height: 185px }
+}
+@media (max-width: 500px) {
+  .cat-editor > .cat-fields { grid-template-columns: minmax(0, 1fr) }
+  .cat-op { grid-template-columns: 20px 1fr 1fr; gap: 6px }
+  .cat-op .cat-controls { grid-column: 2 / -1; justify-content: end }
+}

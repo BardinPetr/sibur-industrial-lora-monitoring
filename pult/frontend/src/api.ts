@@ -28,12 +28,38 @@ export type Measurement = {
   time: string
   location: string
   tag: string
+  location_id: number
+  instance_id: number
+  slot_number: number
+  address: number
+  data_type: string
+  key: string
+  received_at: string
   parameter: string
   value: number
   unit: string | null
 }
 
+export type Report = {
+  status: 'decoded' | 'pending' | 'duplicate' | 'rejected' | 'failed'
+  event_id: string
+  error?: string
+  data?: Record<string, number | boolean>
+  start?: number
+  words?: number[]
+  count?: number
+  asset?: string
+  poll?: string
+  order?: string
+  version?: number
+}
+
 export type EventRow = {
+  event_id?: string
+  hex?: string
+  at?: string
+  object?: Record<string, unknown>
+  result?: Report
   seq: number
   time: string
   type: string
@@ -76,8 +102,9 @@ export type StructureSetting = {
   device_name: string
   setting_number: number
   register_count: number
+  word_order?: string
   poll_id: string
-  valid_from: string
+  valid_from: string | null
 }
 
 export type StructureInstance = {
@@ -86,7 +113,7 @@ export type StructureInstance = {
   template_code: string
   template_name: string
   base_address: number
-  valid_from: string
+  valid_from: string | null
   settings: StructureSetting[]
 }
 
@@ -104,6 +131,9 @@ export type StructureNode = {
 export type TemplateSlot = {
   slot_number: number
   parameter_id: number
+  parameter_version?: number
+  bit?: number | null
+  data_type?: string
   parameter_code: string
   parameter_name: string
   modbus_offset: number
@@ -136,22 +166,28 @@ export type Parameter = {
   output_key: string
 }
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
+export async function request(url: string, init?: RequestInit): Promise<Response> {
   const r = await fetch(url, init)
   if (!r.ok) {
     let msg = `HTTP ${r.status}`
     try {
       const j = await r.json()
-      if (j.detail) msg = j.detail
+      if (Array.isArray(j.detail)) msg = j.detail.map((e: {loc?:string[]; msg:string}) =>
+        [e.loc?.slice(1).join('.'), e.msg].filter(Boolean).join(' — ')).join(' · ')
+      else if (typeof j.detail === 'string') msg = j.detail
     } catch {
       /* не json — оставляем код */
     }
     throw new Error(msg)
   }
-  return r.json() as Promise<T>
+  return r
 }
 
-const post = (url: string, body: unknown) =>
+export async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  return (await request(url, init)).json() as Promise<T>
+}
+
+export const post = (url: string, body: unknown) =>
   ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 export const api = {
@@ -215,8 +251,8 @@ export const api = {
     req<Mutation & { instance_id: number }>('/api/assignments', post('/api/assignments', { location_id, template_id, base_address })),
   unassignTemplate: (instance_id: number) =>
     req<Mutation>(`/api/assignments/${instance_id}`, { method: 'DELETE' }),
-  bindSetting: (device_eui: string, device_name: string, setting_number: number, instance_id: number, word_order = 'high_first') =>
-    req<Mutation>('/api/bindings', post('/api/bindings', { device_eui, device_name, setting_number, instance_id, word_order })),
+  bindSetting: (device_eui: string, device_name: string, setting_number: number, instance_id: number, word_order = 'high_first', register_count?: number, expected_setting_id?: number | null) =>
+    req<Mutation>('/api/bindings', post('/api/bindings', { device_eui, device_name, setting_number, instance_id, word_order, register_count, expected_setting_id })),
   unbindSetting: (dev_eui: string, setting_number: number) =>
     req<Mutation>(`/api/bindings/${dev_eui}/${setting_number}`, { method: 'DELETE' }),
 }
@@ -234,11 +270,8 @@ export function fmtTime(iso: string | null): string {
   return isNaN(d.getTime()) ? iso : d.toLocaleTimeString('ru-RU', { hour12: false })
 }
 
-/** Число без лишних знаков: 42947051.54 → «42947051.5», -0.05 → «-0.05» */
+/** Не теряем точность маленьких величин (например, пыль с шагом 0,00001). */
+const numberFormat = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 12 })
 export function fmtVal(v: number): string {
-  if (v === 0) return '0'
-  const a = Math.abs(v)
-  if (a >= 1000) return v.toFixed(1)
-  if (a >= 1) return v.toFixed(2)
-  return String(Number(v.toFixed(4)))
+  return numberFormat.format(v)
 }

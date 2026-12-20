@@ -1,0 +1,19 @@
+.map-review fieldset { border: 0; padding: 0; margin: 0; min-width: 0 }
+.map-review .cat-row { margin-top: 12px }
+.map-review .cat-row:first-child { margin-top: 0 }
+.map-review .cat-tabs { overflow-wrap: anywhere }
+.map-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px; margin-top: 14px }
+.map-table { overflow: auto; max-height: 60vh; margin-block: 12px }
+.map-table table { min-width: 950px }
+.map-table th { position: sticky; top: 0; z-index: 1 }
+.map-table td { min-width: 70px }
+.map-fields .map-table td { padding: 5px }
+.map-fields .map-table td:nth-child(2), .map-fields .map-table td:nth-child(3) { width: 21% }
+.map-fields .map-table td:nth-child(5), .map-fields .map-table td:last-child { width: 1%; min-width: 70px }
+.map-fields .map-table td input, .map-fields .map-table td select { width: 100% }
+.map-status { display: inline-block; font-weight: 500; background: #edf2f5; color: var(--muted); border-radius: 4px; padding: 3px 6px }
+.map-status.new { color: #116345; background: #e4f5ef }
+.map-status.changed { color: #855000; background: #fff3d4 }
+.map-status.conflict { color: #9e2727; background: #fcebea }
+.map-split { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-block: 10px 16px }
+.map-split .hint { align-self: center }

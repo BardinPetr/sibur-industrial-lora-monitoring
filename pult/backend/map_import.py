@@ -303,6 +303,10 @@ def check_points(conn, location_id, points, locations, error=MapImportError):
         elif other in locations and locations[other]["topic"] == target["topic"]:
             raise error(f"Общая тема MQTT у {target['path']} и {locations[other]['path']}. "
                         "Проверьте SCADA_TOPIC_TEMPLATE")
+    validate_points(target, points, positions, keys, error)
+
+
+def validate_points(target, points, positions, keys, error):
     for position, key in points:
         if not isinstance(position, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", position):
             raise error("Введите позицию латиницей, начиная с буквы. Допустимы цифры и _")

@@ -2,8 +2,8 @@
 # Контекст сборки — КОРЕНЬ репозитория.
 FROM node:20-alpine AS ui
 WORKDIR /fe
-COPY pult/frontend/package.json ./
-RUN npm install --no-audit --no-fund
+COPY pult/frontend/package.json pult/frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY pult/frontend/ ./
 RUN npm run build
 
@@ -21,7 +21,8 @@ COPY pult/configuration/codecs/ ./configuration/codecs/
 COPY pult/server_setup.py ./
 COPY --from=bridges /opt/bridges/ /opt/bridges/
 COPY gateway/ ./gateway/
-COPY transform_service/service/addressing.py ./transform_service/service/
+COPY transform_service/service/stdlib/ ./transform_service/service/stdlib/
+COPY transform_service/service/star_worker.py transform_service/service/addressing.py ./transform_service/service/
 COPY transform_service/service/fixtures.py transform_service/service/templates.py transform_service/service/db_models.py transform_service/service/model.py ./transform_service/service/
 COPY pult/backend/ ./backend/
 COPY --from=ui /fe/dist/ ./static/

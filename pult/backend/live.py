@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import collections
 import itertools
+import json
+import os
 import threading
 import time
 
@@ -34,9 +36,40 @@ def _text(ev) -> str:
     return f"{name}: {ev.type}"
 
 
-def _push(ev) -> None:
+def _diagnose(_client, _userdata, msg):
+    try:
+        report = json.loads(msg.payload)
+        if not isinstance(report, dict) or not isinstance(report.get("event_id"), str):
+            return
+        if report.get("status") not in ("decoded", "rejected", "pending", "duplicate", "failed"):
+            return
+        if not all(isinstance(report.get(k), (str, type(None))) for k in ("asset", "order", "poll", "error")):
+            return
+        if not all(isinstance(report.get(k), (int, type(None))) for k in ("start", "count", "version")):
+            return
+        values = report.get("data", {})
+        words = report.get("words") or []
+        if not isinstance(words, list) or not all(isinstance(w, int) for w in words):
+            return
+        if not isinstance(values, dict) or not all(isinstance(v, (int, float)) for v in values.values()):
+            return
+        json.dumps(report, allow_nan=False)
+    except (ValueError, RecursionError):
+        return
     with _lock:
-        _events.append({"seq": next(_seq), "time": time.strftime("%H:%M:%S"),
+        _events.append({"type": "result", "seq": next(_seq), "result": report})
+
+
+def _push(ev) -> None:
+    packet = {}
+    if ev.type == "up":
+        try:
+            packet["hex"] = ev.data.hex(" ").upper()
+        except (ValueError, TypeError):
+            packet["hex"] = "Некорректный Base64"
+        packet.update(event_id=ev.raw.get("deduplicationId"), object=ev.object, at=ev.time)
+    with _lock:
+        _events.append({**packet, "seq": next(_seq), "time": time.strftime("%H:%M:%S"),
                         "type": ev.type, "dev_eui": ev.dev_eui,
                         "device": ev.device_name, "text": _text(ev)})
 
@@ -46,8 +79,16 @@ def start() -> None:
     global _mqtt_state
     try:
         mq = ChirpStackMQTT.from_env(history_size=500)
-        mq.start(timeout=5)
         mq.on(None, _push)
+        topic = os.getenv("PULT_DIAGNOSTICS_TOPIC")
+        if topic:
+            on_connect = mq.client.on_connect
+            def subscribe(client, *args):
+                on_connect(client, *args)
+                client.subscribe(topic)
+            mq.client.on_connect = subscribe
+            mq.client.message_callback_add(topic, _diagnose)
+        mq.start(timeout=5)
         _mqtt_state = "подключён"
     except Exception as e:  # noqa: BLE001 — показываем состояние в шапке
         _mqtt_state = f"нет связи: {e}"
