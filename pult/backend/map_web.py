@@ -19,7 +19,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 @app.middleware("http")
 async def local_requests(request: Request, call_next):
     if request.method == "POST":
-        # A foreign page must not be able to spend the local user's OpenRouter credits.
+        # A foreign page must not be able to spend the local user's API credits.
         origin = request.headers.get("origin")
         if request.headers.get("x-map-request") != "1" or (origin and origin != str(request.base_url).rstrip("/")):
             return JSONResponse({"detail": "Откройте страницу локальной утилиты"}, status_code=403)
@@ -55,8 +55,12 @@ def script():
 
 @app.get("/api/maps/status")
 def status():
-    key, model = settings()
-    return {"enabled": bool(key), "model": model}
+    try:
+        provider = settings()
+    except HTTPException as error:
+        return {"enabled": False, "detail": error.detail}
+    # Never echo the provider's path, query parameters, or API key.
+    return {"enabled": True, "model": provider.model, "provider": provider.url.host}
 
 
 @app.post("/api/maps/yaml")

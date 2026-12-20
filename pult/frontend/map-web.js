@@ -53,11 +53,11 @@ async function setup() {
   try {
     const response = await fetch('/api/maps/status')
     if (!response.ok) throw Error()
-    const { enabled, model } = await response.json()
+    const { enabled, model, provider, detail } = await response.json()
     configured = enabled
     hint.textContent = enabled
-      ? 'После нажатия кнопки текст документа будет отправлен в OpenRouter. Модель — ' + model + '.'
-      : 'Ключ OpenRouter не настроен. Проверьте файл ключа и повторите запуск.'
+      ? 'При распознавании текст документа будет отправлен на ' + provider + '. Модель — ' + model + '.'
+      : detail || 'Проверьте настройки провайдера и повторите запуск.'
     if (!enabled) hint.className = 'warn'
     submit.disabled = !enabled || !selected
   } catch {

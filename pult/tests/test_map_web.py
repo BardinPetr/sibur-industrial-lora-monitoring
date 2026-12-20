@@ -1,4 +1,4 @@
-"""Exercise the standalone web app with a fake OpenRouter response and no database."""
+"""Exercise the standalone web app with a fake provider and no database."""
 import json
 import os
 from pathlib import Path
@@ -21,6 +21,7 @@ REQUEST_HEADER = {"X-Map-Request": "1"}
 DOCUMENT = "0x0100  Температура; 0x0101  Дверь"
 WARNING = "Сверить множитель температуры"
 MODEL = "test/model"
+URL = "https://provider.invalid/custom/chat/completions?version=private-test"
 
 
 def recognized_groups():
@@ -36,21 +37,23 @@ def recognized_groups():
 class MapWebTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.enterContext(patch.dict(os.environ, {
-            "OPENROUTER_API_KEY": "test-placeholder",
-            "PULT_MAP_KEY_FILE": "",
-            "PULT_MAP_MODEL": MODEL,
+            "LLM_API_KEY": "test-placeholder",
+            "LLM_API_URL": URL,
+            "LLM_MODEL": MODEL,
+            "LLM_MAX_TOKENS": "711",
+            "LLM_TIMEOUT_SECONDS": "17",
         }))
         self.enterContext(patch.object(map_documents, "_remaining", None))
-        self.openrouter = self.enterContext(patch("httpx.post"))
+        self.provider_post = self.enterContext(patch("httpx.post"))
         self.client = await self.enterAsyncContext(
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=LOCAL_URL)
         )
 
     def set_reply(self, groups):
         result = json.dumps({"groups": groups, "warnings": [WARNING]})
-        self.openrouter.return_value = httpx.Response(
+        self.provider_post.return_value = httpx.Response(
             200,
-            request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+            request=httpx.Request("POST", URL),
             json={"choices": [{"finish_reason": "stop", "message": {"content": result}}],
                   "usage": {"cost": 123}},
         )
@@ -70,8 +73,9 @@ class MapWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("text/html", page.headers["content-type"])
         self.assertIn("Распознать и скачать YAML", page.text)
         status = await self.client.get("/api/maps/status")
-        self.assertEqual(status.json(), {"enabled": True, "model": MODEL})
-        self.openrouter.assert_not_called()
+        self.assertEqual(status.json(), {"enabled": True, "model": MODEL, "provider": "provider.invalid"})
+        self.assertNotIn("test-placeholder", repr(map_documents.settings()))
+        self.provider_post.assert_not_called()
 
     async def test_recognizes_document_and_exports_portable_yaml(self):
         self.set_reply(recognized_groups())
@@ -92,8 +96,16 @@ class MapWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(draft.warnings, [WARNING])
         self.assertEqual(result["points"], sum(group.count * len(group.fields) for group in draft.groups))
 
-        self.openrouter.assert_called_once()
-        messages = self.openrouter.call_args.kwargs["json"]["messages"]
+        self.provider_post.assert_called_once()
+        args, kwargs = self.provider_post.call_args
+        self.assertEqual(str(args[0]), URL)
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer test-placeholder")
+        self.assertEqual(kwargs["timeout"], 17)
+        self.assertFalse(kwargs["follow_redirects"])
+        self.assertEqual(kwargs["json"]["model"], MODEL)
+        self.assertEqual(kwargs["json"]["max_tokens"], 711)
+        self.assertNotIn("provider", kwargs["json"])
+        messages = kwargs["json"]["messages"]
         self.assertEqual(messages[-1], {"role": "user", "content": "0x0100 Температура; 0x0101 Дверь"})
 
     async def test_full_cabinet_name_is_not_numbered_twice(self):
@@ -108,14 +120,14 @@ class MapWebTests(unittest.IsolatedAsyncioTestCase):
         for headers in ({}, {"X-Map-Request": "0"}):
             with self.subTest(headers=headers):
                 self.check_error(await self.upload(headers=headers), 403)
-        self.openrouter.assert_not_called()
+        self.provider_post.assert_not_called()
 
     async def test_rejects_external_host_and_origin(self):
         host = await self.upload(headers={**REQUEST_HEADER, "Host": "example.invalid"})
         self.assertIn(host.status_code, {400, 403}, host.text)
         origin = await self.upload(headers={**REQUEST_HEADER, "Origin": "https://example.invalid"})
         self.check_error(origin, 403)
-        self.openrouter.assert_not_called()
+        self.provider_post.assert_not_called()
 
     async def test_rejects_invalid_request_size(self):
         for length, status in (("bad", 400), (str(2 * map_documents.MAX_SIZE), 413)):
@@ -124,7 +136,7 @@ class MapWebTests(unittest.IsolatedAsyncioTestCase):
                     "/api/maps/yaml", headers={**REQUEST_HEADER, "Content-Length": length}
                 )
                 self.check_error(response, status)
-        self.openrouter.assert_not_called()
+        self.provider_post.assert_not_called()
 
     async def test_rejects_invalid_source_before_recognition(self):
         response = await self.client.post("/api/maps/yaml", headers=REQUEST_HEADER)
@@ -139,7 +151,7 @@ class MapWebTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(name=name):
                 self.check_error(await self.upload(name, content), status)
-        self.openrouter.assert_not_called()
+        self.provider_post.assert_not_called()
 
     async def test_rejects_recognized_layout_conflict(self):
         groups = recognized_groups()
@@ -148,7 +160,7 @@ class MapWebTests(unittest.IsolatedAsyncioTestCase):
         response = await self.upload()
         self.check_error(response, 422)
         self.assertNotIn("yaml", response.json())
-        self.openrouter.assert_called_once()
+        self.provider_post.assert_called_once()
 
     async def test_configured_call_limit_rejects_second_recognition(self):
         self.set_reply(recognized_groups())
@@ -156,11 +168,27 @@ class MapWebTests(unittest.IsolatedAsyncioTestCase):
             first = await self.upload()
             self.assertEqual(first.status_code, 200, first.text)
             self.check_error(await self.upload(), 429)
-        self.openrouter.assert_called_once()
+        self.provider_post.assert_called_once()
 
-    async def test_disabled_status_if_key_is_not_configured(self):
-        with patch.dict(os.environ, {"OPENROUTER_API_KEY": ""}):
-            status = await self.client.get("/api/maps/status")
-            self.assertEqual(status.json(), {"enabled": False, "model": MODEL})
-            self.check_error(await self.upload(), 503)
-        self.openrouter.assert_not_called()
+    async def test_no_fallback_for_missing_or_invalid_provider_values(self):
+        for key, value in (("LLM_API_KEY", ""), ("LLM_API_URL", " "), ("LLM_MODEL", ""),
+                           ("LLM_API_URL", "file:///tmp/api"), ("LLM_API_URL", "https://x:y@provider.invalid"),
+                           ("LLM_API_KEY", "bad\nheader"), ("LLM_MAX_TOKENS", "-1"), ("LLM_TIMEOUT_SECONDS", "0")):
+            with self.subTest(key=key), patch.dict(os.environ, {key: value}):
+                status = (await self.client.get("/api/maps/status")).json()
+                self.assertFalse(status["enabled"])
+                self.assertIn(key, status["detail"])
+                self.assertNotIn("test-placeholder", status["detail"])
+                self.check_error(await self.upload(), 503)
+        self.provider_post.assert_not_called()
+
+    async def test_switch_endpoint_model_and_credentials(self):
+        self.set_reply(recognized_groups())
+        with patch.dict(os.environ, LLM_API_URL="http://internal.example:9000/text",
+                        LLM_MODEL="other", LLM_API_KEY="another-key", LLM_MAX_TOKENS=""):
+            self.assertEqual((await self.upload()).status_code, 200)
+        args, kwargs = self.provider_post.call_args
+        self.assertEqual(str(args[0]), "http://internal.example:9000/text")
+        self.assertEqual(kwargs["json"]["model"], "other")
+        self.assertNotIn("max_tokens", kwargs["json"])
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer another-key")

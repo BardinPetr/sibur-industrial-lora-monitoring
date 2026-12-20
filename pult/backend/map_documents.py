@@ -1,4 +1,5 @@
-"""Extract plain text locally. Only the text of the selected map goes to OpenRouter."""
+"""Extract plain text locally. Send only the selected map text to the configured API."""
+from dataclasses import dataclass, field
 from io import BytesIO
 import json
 import os
@@ -16,9 +17,8 @@ from map_schema import Group
 MAX_SIZE = 8 * 1024 * 1024
 MAX_TEXT = 48000
 REQUESTS = BoundedSemaphore(1)
-# The local demo can cap billable calls, including errors and incomplete replies.
+# Count billable calls, including errors and incomplete replies.
 _remaining = int(os.getenv("PULT_MAP_MAX_CALLS", "0")) or None
-DEFAULT_MODEL = "openai/gpt-6-luna-20260922"
 
 
 def extract(filename, content):
@@ -101,24 +101,42 @@ Normalize unit spellings e.g. °C, %, мг/м³, мм рт. ст., Вт, кВт�
 If no map return empty groups. Output no code, formulas, poll settings or prose outside JSON."""
 
 
-def settings():
-    key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    key_path = os.getenv("PULT_MAP_KEY_FILE")
-    if not key and key_path:
-        try:
-            with Path(key_path).open(encoding="utf-8") as file:
-                key = file.readline(512).strip()
-        except OSError:
-            pass
-    model = os.getenv("PULT_MAP_MODEL") or DEFAULT_MODEL
-    return key, model
+@dataclass(frozen=True)
+class Provider:
+    url: httpx.URL = field(repr=False)
+    model: str
+    key: str = field(repr=False)
+    max_tokens: int | None
+    timeout: int
+
+
+def settings() -> Provider:
+    values = {name: os.getenv(name, "").strip() for name in ("LLM_API_URL", "LLM_MODEL", "LLM_API_KEY")}
+    missing = [name for name, value in values.items() if not value]
+    if missing:
+        raise HTTPException(503, "Задайте переменные окружения " + ", ".join(missing))
+    try:
+        url = httpx.URL(values["LLM_API_URL"])
+        if url.scheme not in ("https", "http") or not url.host or url.userinfo or url.fragment:
+            raise ValueError()
+    except (httpx.InvalidURL, ValueError):
+        raise HTTPException(503, "Проверьте полный адрес LLM_API_URL без логина и пароля") from None
+    key = values["LLM_API_KEY"]
+    if not key.isascii() or not key.isprintable() or " " in key:
+        raise HTTPException(503, "Проверьте формат LLM_API_KEY")
+    try:
+        limit = int(os.environ["LLM_MAX_TOKENS"]) if os.getenv("LLM_MAX_TOKENS") else None
+        timeout = int(os.getenv("LLM_TIMEOUT_SECONDS") or 90)
+        if (limit is not None and limit < 1) or timeout < 1:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(503, "LLM_MAX_TOKENS и LLM_TIMEOUT_SECONDS должны быть положительными целыми числами") from None
+    return Provider(url, values["LLM_MODEL"], key, limit, timeout)
 
 
 def recognize(text):
     global _remaining
-    key, model = settings()
-    if not key:
-        raise HTTPException(503, "Распознавание не настроено на сервере")
+    provider = settings()
     if not REQUESTS.acquire(blocking=False):
         raise HTTPException(429, "Уже идёт распознавание карты")
     try:
@@ -126,15 +144,15 @@ def recognize(text):
             if _remaining <= 0:
                 raise HTTPException(429, "Исчерпан локальный лимит распознавания. Доступен ручной ввод.")
             _remaining -= 1
-        result = httpx.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": "Bearer " + key},
-            json={"model": model, "max_tokens": 5500,
-                  "provider": {"max_price": {"prompt": 1, "completion": 3, "request": 0}},
-                  "response_format": {"type": "json_object"},
-                  "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}]},
-            timeout=90,
-        )
+        request = {
+            "model": provider.model,
+            "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
+        }
+        if provider.max_tokens is not None:
+            request["max_tokens"] = provider.max_tokens
+        result = httpx.post(provider.url, headers={"Authorization": "Bearer " + provider.key},
+                            json=request, timeout=provider.timeout, follow_redirects=False)
         result.raise_for_status()
         response = result.json()
         choice = response["choices"][0]
@@ -156,12 +174,12 @@ def recognize(text):
         if not groups or len(groups) > 64:
             raise HTTPException(422, "Не удалось выделить группы регистров. Проверьте исходную таблицу.")
         warnings.extend(str(w)[:300] for w in payload.get("warnings", [])[:20])
-        return {"groups": groups, "model": model, "cost": response.get("usage", {}).get("cost"),
+        return {"groups": groups, "model": provider.model, "cost": (response.get("usage") or {}).get("cost"),
                 "warnings": warnings[:20]}
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(502, f"OpenRouter отклонил запрос (HTTP {exc.response.status_code})") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(502, "Не удалось связаться с OpenRouter") from exc
+        raise HTTPException(502, f"Провайдер отклонил запрос (HTTP {exc.response.status_code})") from None
+    except httpx.HTTPError:
+        raise HTTPException(502, "Не удалось связаться с провайдером. Проверьте LLM_API_URL и сеть.") from None
     except (ValidationError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
         raise HTTPException(422, "Модель вернула некорректную карту. Проверьте текст или разделите файл.") from exc
     finally:

@@ -56,7 +56,8 @@ class DocumentTests(unittest.TestCase):
                 extract(file, b"")
 
     def test_reject_malformed_reply(self):
-        with patch("map_documents.settings", return_value=("fake", "test")), patch("httpx.post") as post:
+        with patch.dict(os.environ, LLM_API_URL="https://test.invalid/chat", LLM_MODEL="test",
+                        LLM_API_KEY="fake"), patch("httpx.post") as post:
             post.return_value.json.return_value = {"choices": [
                 {"finish_reason": "stop", "message": {"content": '{"groups":[{"fields":[[0]]}]}'}}
             ]}
