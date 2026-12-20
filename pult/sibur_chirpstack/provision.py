@@ -7,7 +7,7 @@ from .config import ROOT
 
 CODEC_FILE = ROOT / "configuration" / "codecs" / "si-23-485.js"
 PROFILE_NAME = "si-23-485-ru864"
-APP_NAME = os.getenv("CHIRPSTACK_APPLICATION", "sibur-sim")
+APP_NAME = os.getenv("CHIRPSTACK_APPLICATION", "sibur")
 
 
 def si23_profile(tenant_id: str, class_c: bool = True, name: str = PROFILE_NAME) -> api.DeviceProfile:

@@ -1,7 +1,7 @@
-name: sibur-map
 services:
   recognize:
     image: sibur-map:local
+    build: {context: .., dockerfile: map-service/Dockerfile} # dev-only
     pull_policy: never
     read_only: true
     security_opt: [no-new-privileges:true]

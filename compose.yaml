@@ -148,6 +148,7 @@ services:
 
   pult:
     <<: *pult
+    build: {context: ., dockerfile: pult/Dockerfile} # dev-only
     restart: unless-stopped
     depends_on:
       pult-init: {condition: service_completed_successfully}
@@ -156,6 +157,8 @@ services:
       <<: *app-env
       CHIRPSTACK_API: *chirpstack-api
       SCADA_TOPIC_TEMPLATE: ${SCADA_TOPIC_TEMPLATE:-}
+      SCADA_ENABLED: ${SCADA_ENABLED:-false}
+      VERTICA_ENABLED: ${VERTICA_ENABLED:-false}
       CHIRPSTACK_TOKEN: ${CHIRPSTACK_TOKEN:-}
       CHIRPSTACK_TOKEN_FILE: /credentials/api_token.txt
       CHIRPSTACK_APPLICATION: ${CHIRPSTACK_APPLICATION}
@@ -178,6 +181,7 @@ services:
 
   worker:
     <<: *transform
+    build: ./transform_service # dev-only
     depends_on:
       server-init: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
@@ -188,7 +192,6 @@ services:
       MQTT_HOST: mosquitto
       PULT_DIAGNOSTICS_TOPIC: sibur/pult/transform
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID}
-      TEMPLATE_BACKEND: postgres
       OUTPUT_DIR: /data
     volumes: [./data/worker:/data]
     mem_limit: 512m
@@ -200,12 +203,18 @@ services:
 
   scada-publisher:
     <<: *transform
-    profiles: [scada]
+    extra_hosts: ["host.docker.internal:host-gateway"] # dev-only
+    healthcheck: &publisher-health
+      test: [CMD-SHELL, test -s /tmp/publisher-ready]
+      interval: 3s
+      timeout: 2s
+      retries: 10
     volumes: [./config/scada:/ca:ro]
     command: [python, -m, service, publish-scada]
     environment:
       <<: *app-env
       MEASUREMENT_MAX_AGE_SECONDS: ${MEASUREMENT_MAX_AGE_SECONDS}
+      SCADA_ENABLED: ${SCADA_ENABLED:-false}
       SCADA_MQTT_HOST: ${SCADA_MQTT_HOST}
       SCADA_MQTT_PORT: ${SCADA_MQTT_PORT}
       SCADA_MQTT_USERNAME: ${SCADA_MQTT_USERNAME:-}
@@ -213,6 +222,7 @@ services:
       SCADA_MQTT_TLS: ${SCADA_MQTT_TLS}
       SCADA_MQTT_CA_FILE: ${SCADA_MQTT_CA_FILE:-}
       SCADA_MQTT_CLIENT_ID: ${SCADA_MQTT_CLIENT_ID}
+      SCADA_MQTT_RETAIN: ${SCADA_MQTT_RETAIN:-0}
       SCADA_MQTT_QOS: ${SCADA_MQTT_QOS:-1}
       SCADA_TOPIC_TEMPLATE: ${SCADA_TOPIC_TEMPLATE}
       SCADA_PUBLISH_INTERVAL: ${SCADA_PUBLISH_INTERVAL}
@@ -220,11 +230,13 @@ services:
 
   vertica-publisher:
     <<: *transform
-    profiles: [vertica]
+    extra_hosts: ["host.docker.internal:host-gateway"] # dev-only
+    healthcheck: *publisher-health
     command: [python, -m, service, publish-vertica]
     environment:
       <<: *app-env
       MEASUREMENT_MAX_AGE_SECONDS: ${MEASUREMENT_MAX_AGE_SECONDS}
+      VERTICA_ENABLED: ${VERTICA_ENABLED:-false}
       VERTICA_KAFKA_BOOTSTRAP: ${VERTICA_KAFKA_BOOTSTRAP}
       VERTICA_KAFKA_TOPIC: ${VERTICA_KAFKA_TOPIC}
       VERTICA_PUBLISH_INTERVAL: ${VERTICA_PUBLISH_INTERVAL}

@@ -1,5 +1,1 @@
-# CLI и эмулятор: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-chirpstack-api>=4.20,<5
-grpcio>=1.70
-paho-mqtt>=2.1,<3
 cryptography>=42

@@ -1,17 +1,9 @@
 """Шкаф за СИ-23-485: карта регистров из polls.json, дрейф аналогов, Modbus RTU на downlink."""
-import os
 import random
 import struct
-import sys
 
-if __package__ == "emulator.research":
-    from ..sibur_chirpstack.modbus import parse_request, build_response, ModbusError
-    from ..sibur_chirpstack.vega import build_frames
-else:
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-    from sibur_chirpstack.modbus import parse_request, build_response, ModbusError
-    from sibur_chirpstack.vega import build_frames
-
+from .modbus import parse_request, build_response, ModbusError
+from .vega import build_frames
 
 # Стартовые значения регистров: физически правдоподобные, в диапазоне карты (uint16 не уходит в минус).
 # cc*-env: int16 температура x100 и влажность x100 (масштаб 0.01 — в шаблонах telemetry).

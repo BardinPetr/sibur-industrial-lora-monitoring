@@ -94,8 +94,7 @@ export default function Devices() {
           <button className="btn" disabled={busy || !ready} onClick={bind}>Привязать</button>
         </div>
         <div className="hint">
-          Всё остальное — регион, класс, профиль, JoinEUI, ключи — пульт сделает сам. От тебя только три строчки
-          и кнопка.
+          Пульт назначит профиль СИ-23-485, регион RU864 и JoinEUI автоматически.
         </div>
       </div>
 
@@ -126,7 +125,7 @@ export default function Devices() {
           </button>}
         </div>
         {preview ? <MapBindings plan={preview} change={setPreview} save={importMap} cancel={() => setPreview(null)} busy={busy} /> :
-          <div className="hint">Сначала создайте объекты во вкладке «Структура». Проверка карты покажет регистры без изменения действующих настроек.</div>}
+          <div className="hint">Сначала создайте объекты в разделе «Предприятие». Проверка карты покажет регистры без изменения действующих настроек.</div>}
       </div>
 
       {msg && <div className="msg ok">{msg}</div>}

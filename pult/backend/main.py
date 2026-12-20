@@ -1,7 +1,7 @@
 """Веб-пульт ChirpStack: шлюзы, устройства и живые данные в одном окне.
 
 Бэкенд переиспользует sibur_chirpstack (gRPC + MQTT) и читает telemetry.measurement.
-Фронтенд — React (web/frontend), собирается в Dockerfile и раздаётся отсюда же.
+Фронтенд — React (pult/frontend), собирается в Dockerfile и раздаётся отсюда же.
 """
 from __future__ import annotations
 
@@ -41,9 +41,7 @@ def cs() -> ChirpStackAPI:
     global _cs, _cs_token
     s = Settings()
     if not s.token:
-        raise HTTPException(503, "Нет API-ключа ChirpStack. Открой http://localhost:8080 (admin/admin) → "
-                                 "Network Server → API Keys → Add API key, поставь галку Is admin "
-                                 "и вставь ключ одной строкой в файл data/secrets/api_token.txt")
+        raise HTTPException(503, "Нет ключа ChirpStack. Проверьте журнал pult-init и параметр CHIRPSTACK_TOKEN.")
     if _cs is None or _cs_token != s.token:
         if _cs is not None:
             _cs.close()
@@ -144,7 +142,9 @@ def pipeline_stats():
             raw = r.get(f"pipeline:hb:{stage}")
             heartbeat[stage] = now - int(raw) if raw else None
         errors = [_error_row(e) for e in reversed(r.lrange("pipeline:errors", 0, 24))]
-        return {"counters": counters, "heartbeat": heartbeat, "errors": errors}
+        enabled = {k: os.getenv(k.upper() + "_ENABLED", "false").strip().lower() == "true"
+                   for k in ("scada", "vertica")}
+        return {"counters": counters, "heartbeat": heartbeat, "enabled": enabled, "errors": errors}
     except Exception as e:  # noqa: BLE001
         raise HTTPException(503, f"Redis недоступен: {e}")
 

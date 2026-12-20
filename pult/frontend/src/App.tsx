@@ -83,9 +83,7 @@ export default function App() {
 
       {health && !health.token && (
         <div className="warn">
-          Нет API-ключа ChirpStack. Открой <b>http://localhost:8080</b> (admin/admin) → <b>Network Server → API
-          Keys → Add API key</b>, поставь галку <b>Is admin</b>, скопируй ключ и вставь одной строкой в файл{' '}
-          <b>data/secrets/api_token.txt</b>. Пульт подхватит его сам через 5 секунд.
+          Нет ключа ChirpStack. Проверьте журнал <b>pult-init</b> и параметр <b>CHIRPSTACK_TOKEN</b> в .env.
         </div>
       )}
 

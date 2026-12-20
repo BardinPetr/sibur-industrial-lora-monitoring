@@ -6,7 +6,7 @@
     from sibur_chirpstack import ChirpStackAPI
     with ChirpStackAPI.from_env() as cs:
         tenant = cs.default_tenant_id()
-        app = cs.ensure_application(tenant, "sibur-sim")
+        app = cs.ensure_application(tenant, "sibur")
         cs.ensure_device("0011223344556601", app, profile_id, name="si23-demo-a")
         cs.set_otaa_keys("0011223344556601", "00112233...")
         qid = cs.enqueue("0011223344556601", b"\\x01\\x03...", fport=2)
@@ -51,7 +51,7 @@ def _ts(t: Timestamp) -> Optional[float]:
 class ChirpStackAPI:
     def __init__(self, target: str = "localhost:8080", token: str = "", tls: bool = False, timeout: float = 10):
         if not token:
-            raise ValueError("нужен API-ключ ChirpStack (CHIRPSTACK_TOKEN или research/api_token.txt)")
+            raise ValueError("нужен API-ключ ChirpStack (CHIRPSTACK_TOKEN или ключ, выданный pult-init)")
         self.channel = (grpc.secure_channel(target, grpc.ssl_channel_credentials()) if tls
                         else grpc.insecure_channel(target))
         self.md = [("authorization", f"Bearer {token}")]

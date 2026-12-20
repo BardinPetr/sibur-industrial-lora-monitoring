@@ -1,25 +1,23 @@
-"""MQTT 3.1.1 transport. The demo source is injected at the publisher boundary."""
+"""MQTT 3.1.1 transport. ChirpStack uplinks and telemetry diagnostics."""
 import json
 import logging
 import os
 import signal
 import ssl
-import threading
 from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
 from .core import TOPIC_PREFIX
 from . import pipeline_stats
-from .fixtures import get_modbus_data
 
 log = logging.getLogger(__name__)
 
 
-def create_client(client_id, *, durable):
+def create_client(client_id):
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2, client_id=client_id,
-        clean_session=not durable, protocol=mqtt.MQTTv311, manual_ack=durable,
+        clean_session=False, protocol=mqtt.MQTTv311, manual_ack=True,
     )
     client.enable_logger(log)
     client.reconnect_delay_set(min_delay=1, max_delay=20)
@@ -52,10 +50,10 @@ def _diagnose(client, topic, message, status, diagnostic):
 
 
 def consume(transformer):
-    client_id = os.getenv("MQTT_CLIENT_ID", "sibur-transform-v1")
+    client_id = os.getenv("MQTT_CLIENT_ID", "sibur-transform-v3")
     if not client_id:
         raise ValueError("A stable MQTT_CLIENT_ID is required")
-    client = create_client(client_id, durable=True)
+    client = create_client(client_id)
     ready = Path(os.getenv("READY_FILE", "/tmp/sibur-transform-ready"))
     ready.unlink(missing_ok=True)
     fatal = None
@@ -147,33 +145,3 @@ def consume(transformer):
             raise RuntimeError(f"MQTT loop stopped: {status}")
     finally:
         ready.unlink(missing_ok=True)
-
-
-def publish_demo():
-    client = create_client("", durable=False)
-    connected = threading.Event()
-    reasons = []
-
-    def on_connect(client, userdata, flags, reason, properties):
-        reasons.append(reason)
-        connected.set()
-
-    client.on_connect = on_connect
-    client.connect(*endpoint(), keepalive=45)
-    client.loop_start()
-    try:
-        if not connected.wait(10):
-            raise TimeoutError("No MQTT CONNACK within 10 seconds")
-        if reasons[0].is_failure:
-            raise RuntimeError(f"MQTT connection refused: {reasons[0]}")
-        for event in get_modbus_data():
-            topic = f"{TOPIC_PREFIX}/{event['device_id']}/{event['poll_id']}"
-            sent = client.publish(topic, json.dumps(event, separators=(",", ":")),
-                                  qos=1, retain=False)
-            sent.wait_for_publish(timeout=10)
-            if not sent.is_published():
-                raise TimeoutError(f"Broker did not acknowledge {event['event_id']}")
-            log.info("Published %s -> %s", event["event_id"], topic)
-    finally:
-        client.disconnect()
-        client.loop_stop()

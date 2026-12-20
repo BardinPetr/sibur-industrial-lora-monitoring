@@ -1,11 +1,10 @@
 #!/bin/bash
-# Схема команды (transform_service) на том же сервере, что ChirpStack.
-# DDL не копируем: файл монтируется из ../transform_service/service/schema.sql
+# Схема телеметрии в БД ChirpStack. Compose монтирует schema.sql в корень контейнера.
 set -euo pipefail
 SCHEMA=/telemetry-schema.sql
 if [ ! -f "$SCHEMA" ]; then
-  echo "004-telemetry: нет $SCHEMA, пропуск"
-  exit 0
+  echo "004-telemetry: отсутствует $SCHEMA" >&2
+  exit 1
 fi
 
 psql -v ON_ERROR_STOP=1 -v role_password="$TELEMETRY_DB_PASSWORD" --username "$POSTGRES_USER" --dbname="$POSTGRES_DB" <<-EOSQL

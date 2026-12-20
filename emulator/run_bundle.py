@@ -140,10 +140,10 @@ def run(work, eui):
         print("MQTT подключён. Интервал опроса 15 секунд. Остановка — Ctrl+C.", flush=True)
         polls = work / "polls.json"
         simulator = subprocess.Popen([
-            sys.executable, "-B", "-u", str(ROOT / "research/sim.py"), "--host", "127.0.0.1",
+            sys.executable, "-B", "-u", "-m", "emulator.sim", "--host", "127.0.0.1",
             "--port", str(port), "--gw-eui", eui, "--devices-file", str(work / "devices.json"),
-            "--polls", str(polls if polls.exists() else POLLS), "--cabinet", "--interval", "15"
-        ], cwd=ROOT, start_new_session=True)
+            "--polls", str(polls if polls.exists() else POLLS), "--interval", "15"
+        ], cwd=ROOT.parent, start_new_session=True)
         while simulator.poll() is None:
             if bridge.poll() is not None:
                 raise SystemExit("Gateway Bridge завершился. Опрос остановлен.")

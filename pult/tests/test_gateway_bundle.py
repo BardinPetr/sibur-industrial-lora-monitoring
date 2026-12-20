@@ -40,6 +40,13 @@ class StationBundleTest(unittest.TestCase):
                 self.assertEqual(tar.extractfile(base + package.BINARY).read(), arch.encode())
                 self.assertEqual(tar.getmember(base + package.BINARY).mode, 0o700)
                 self.assertEqual(tar.getmember(base + "certs/gw.key").mode, 0o600)
+                self.assertEqual(tar.getmember(base + "start.sh").mode, 0o700)
+                service = tar.extractfile(base + "gateway-bridge.service").read().decode()
+                self.assertIn(f"WorkingDirectory=/opt/bs-{EUI}\n", service)
+                self.assertIn(f"ExecStart=/opt/{base}{package.BINARY} -c ./bridge.toml\n", service)
+                readme = tar.extractfile(base + "README.txt").read().decode()
+                self.assertIn(package.MACHINES[arch], readme)
+                self.assertIn(f"./{package.BINARY} -c ./bridge.toml", readme)
                 self.assertNotIn(base + "devices.json", tar.getnames())
                 self.assertFalse(any(n.endswith("ca.key") for n in tar.getnames()))
                 self.assertIn(b"ssl://127.0.0.1:18883", tar.extractfile(base + "bridge.toml").read())
@@ -49,12 +56,17 @@ class StationBundleTest(unittest.TestCase):
         devices = [{"dev_eui": "0011223344556601"}, {"dev_eui": "0011223344556602"}]
         path = self.work / "station.tar.gz"
         path.write_bytes(self.bundle(devices=devices))
+        with tarfile.open(path) as tar:
+            base = f"bs-{EUI}/"
+            self.assertNotIn(base + "start.sh", tar.getnames())
+            self.assertNotIn(base + "gateway-bridge.service", tar.getnames())
+            self.assertIn(b"python3 -m emulator.run_bundle", tar.extractfile(base + "README.txt").read())
         self.assertEqual(unpack(path, self.work), EUI)
         self.assertFalse((self.work / "start.sh").exists())
         self.assertEqual(json.loads((self.work / "devices.json").read_text()), devices)
 
     def test_room_kit_uses_its_own_registers_and_setting_numbers(self):
-        from emulator.research.cabinet import Cabinet
+        from emulator.cabinet import Cabinet
         poll = dict(setting=16, start_address=256, count=4, poll_id="sim-17",
                     fields=[[0, "int16", 0.01, "°C"], [1, "uint32", 0.01, "кВт·ч"]])
         eui = "0011223344556601"

@@ -48,8 +48,9 @@ def station_files(eui, host, port, arch):
     yield "start.sh", f"""#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-if [ "$(uname -m)" != "{machine}" ]; then
-    echo "Expected {machine}, found $(uname -m). Download the correct build for this station." >&2
+machine=$(uname -m)
+if [ "$machine" != "{machine}" ]; then
+    echo "Архив для {machine}. На БС $machine. Скачайте архив для этой архитектуры." >&2
     exit 1
 fi
 exec ./{BINARY} -c ./bridge.toml
@@ -59,7 +60,8 @@ Description=ChirpStack Gateway Bridge {eui}
 After=network-online.target
 Wants=network-online.target
 [Service]
-ExecStart={base}/start.sh
+WorkingDirectory={base}
+ExecStart={base}/{BINARY} -c ./bridge.toml
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
@@ -69,26 +71,49 @@ WantedBy=multi-user.target
     yield "README.txt", f"""Базовая станция {eui}  ·  Linux {machine}
 Gateway Bridge {VERSION}  →  MQTT с сертификатами  →  {host}:{port}
 
-1. Сверьте Gateway ID на БС с {eui}, а результат uname -m с {machine}.
-   Распакуйте каталог в /opt. Сохраните права доступа к каталогу и ключу.
-2. Укажите в настройках Semtech Packet Forwarder адрес сервера 127.0.0.1,
-   верхний и нижний порты 1700. Перезапустите Packet Forwarder.
-   На Веге с консолью в ~/LoRa/packet_forwarder/lora_pkt_fwd/ проверьте
-   gateway_conf в local_conf.json и global_conf.json. Локальные настройки
-   имеют приоритет. Поля server_address, serv_port_up и serv_port_down.
-   Для прошивки с /etc/init.d/lora_watchdog до правки выполните
-   /etc/init.d/lora_watchdog stop, после правки — /etc/init.d/lora_watchdog start.
-3. Проверьте запуск командой {base}/start.sh
-   Дождитесь connected to mqtt broker. Остановите проверку через Ctrl+C.
-4. Добавьте {base}/start.sh в автозагрузку БС.
-   На системе с systemd можно использовать готовый файл службы.
-   cp {base}/gateway-bridge.service /etc/systemd/system/
+Архив с закрытым ключом предназначен только для БС {eui}.
+Нужны права администратора, точное время и свободный UDP 127.0.0.1:1700.
+
+1. Проверка моста
+   Распаковать каталог в /opt с сохранением прав. Выполнить на БС
+   cd {base}
+   ./start.sh
+
+   Скрипт проверяет архитектуру и запускает мост с настройками bridge.toml.
+   Ручной запуск из того же каталога при совпадении архитектуры
+   ./{BINARY} -c ./bridge.toml
+
+   Дождаться connected to mqtt broker. Остановить проверку сочетанием Ctrl+C.
+   Если связи нет, проверить время БС и доступ к {host}:{port}/TCP.
+
+2. Автозапуск моста
+   На БС с systemd из каталога {base} выполнить
+   cp gateway-bridge.service /etc/systemd/system/
    systemctl daemon-reload
    systemctl enable --now gateway-bridge.service
 
-Проверка в пульте — в разделе «Шлюзы» обновляется время последней связи.
-Нужны верные часы и доступ с БС к {host}:{port}/TCP.
-Архив содержит закрытый ключ только этой станции. Храните его как пароль.
+   Без systemd добавить {base}/start.sh в автозагрузку прошивки.
+   Если скрипт недоступен, задать рабочий каталог и команду из п. 1.
+   Запустить один экземпляр моста.
+
+3. Перенаправление штатного Semtech Packet Forwarder
+   Сохранить исходные настройки. В разделе gateway_conf изменить только
+   server_address на "127.0.0.1", serv_port_up и serv_port_down на 1700.
+   Оставить gateway_ID равным {eui}.
+
+   ВЕГА с systemd и службой lora_pkt_fwd
+   Остановить командой systemctl stop lora_pkt_fwd
+   Изменить /etc/LoRa/global_conf.json
+   Запустить командой systemctl start lora_pkt_fwd
+
+   ВЕГА с lora_watchdog
+   Остановить командой /etc/init.d/lora_watchdog stop
+   Изменить настройки в ~/LoRa/packet_forwarder/lora_pkt_fwd/
+   Поля local_conf.json имеют приоритет над global_conf.json.
+   Запустить командой /etc/init.d/lora_watchdog start
+
+4. В пульте открыть «Шлюзы». У БС {eui} должно обновиться поле
+   «Последняя связь». Если связь не появилась, проверить Gateway ID и порты.
 """
 
 
@@ -128,8 +153,15 @@ def build_bundle(eui, host, port, arch, credentials, devices=None):
         add(BINARY, binary, 0o700)
         add("LICENSE", (BRIDGES / "LICENSE").read_bytes())
         add("bridge.toml", config)
-        for name, contents in station_files(eui, host, port, arch):
-            add(name, contents, 0o700 if name == "start.sh" else 0o600)
-        if devices is not None:
+        if devices is None:
+            for name, contents in station_files(eui, host, port, arch):
+                add(name, contents, 0o700 if name == "start.sh" else 0o600)
+        else:
             add("devices.json", json.dumps(devices))
+            add("README.txt", f"""Локальный симулятор БС {eui}  ·  Linux {MACHINES[arch]}
+Сохранить архив целиком под именем sim-test.tar.gz в корне репозитория.
+На ПК с запущенным сервером выполнить из корня репозитория
+python3 -m emulator.run_bundle ./sim-test.tar.gz
+Остановка — Ctrl+C. Архив содержит ключи тестовых устройств и БС.
+""")
     return result.getvalue()

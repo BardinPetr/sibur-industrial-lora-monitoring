@@ -12,9 +12,9 @@ const STAGE_LABEL: Record<string, string> = {
 }
 
 const HEARTBEAT: [string, string][] = [
-  ['worker', 'Воркер (decode)'],
-  ['scada', 'SCADA-паблишер'],
-  ['vertica', 'Vertica-паблишер'],
+  ['worker', 'Обработчик'],
+  ['scada', 'Отправка в SCADA'],
+  ['vertica', 'Отправка в Vertica'],
 ]
 
 export default function Pipeline() {
@@ -36,7 +36,7 @@ export default function Pipeline() {
     <div>
       <h2>Поток данных</h2>
       <p className="hint">
-        Этапы: плата/сим → ChirpStack → воркер (decode) → telemetry → SCADA и Vertica.
+        СИ-23 → ChirpStack → обработчик → база измерений → SCADA и Vertica.
         Счётчики копятся с момента старта сервисов, обновление раз в 4 с.
       </p>
 
@@ -49,19 +49,20 @@ export default function Pipeline() {
         ))}
       </div>
 
-      <h3>Живость сервисов</h3>
+      <h3>Состояние служб</h3>
       <table>
         <tbody>
           {HEARTBEAT.map(([stage, label]) => {
+            const disabled = stats.enabled[stage] === false
             const age = stats.heartbeat[stage]
             const ok = age !== null && age !== undefined && age < 30
             return (
               <tr key={stage}>
                 <td>{label}</td>
                 <td>
-                  <span className={ok ? 'badge ok' : 'badge bad'}>
+                  {disabled ? <span className="badge">отключено</span> : <span className={ok ? 'badge ok' : 'badge bad'}>
                     {age === null || age === undefined ? 'нет сигнала' : `${age} с назад`}
-                  </span>
+                  </span>}
                 </td>
               </tr>
             )

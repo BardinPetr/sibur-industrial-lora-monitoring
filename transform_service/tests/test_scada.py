@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from service.integrations.scada.metadata import build_metadata
+from service.integrations.metadata import build_metadata
 from service.integrations.scada.serializer import serialize, topic_for
 
 

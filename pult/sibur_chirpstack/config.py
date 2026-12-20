@@ -1,11 +1,4 @@
-"""Настройки подключения к ChirpStack: из переменных окружения, со значениями по умолчанию для стенда.
-
-    CHIRPSTACK_API         адрес gRPC API (тот же порт, что и веб-интерфейс), по умолчанию localhost:8080
-    CHIRPSTACK_API_TLS     1 = gRPC поверх TLS (на стенде выключено)
-    CHIRPSTACK_TOKEN       API-ключ (admin или ключ тенанта)
-    CHIRPSTACK_TOKEN_FILE  файл с ключом, если CHIRPSTACK_TOKEN не задан; по умолчанию research/api_token.txt
-    MQTT_HOST / MQTT_PORT  брокер, в который ChirpStack публикует события приложений (стенд: localhost:1883)
-"""
+"""Параметры подключения пульта к ChirpStack и внутреннему брокеру MQTT."""
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +10,7 @@ def _token() -> str:
     tok = os.getenv("CHIRPSTACK_TOKEN", "").strip()
     if tok:
         return tok
-    path = Path(os.getenv("CHIRPSTACK_TOKEN_FILE", ROOT / "research" / "api_token.txt"))
+    path = Path(os.getenv("CHIRPSTACK_TOKEN_FILE", "/credentials/api_token.txt"))
     return path.read_text().strip() if path.exists() else ""
 
 

@@ -73,6 +73,7 @@ export type Mutation = { ok: boolean; created?: boolean; message: string }
 export type PipelineStats = {
   counters: Record<string, number>
   heartbeat: Record<string, number | null>
+  enabled: Record<string, boolean>
   errors: { at: number; topic: string; reason: string }[]
 }
 export type MapPreview = {

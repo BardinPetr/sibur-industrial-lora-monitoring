@@ -1,13 +1,4 @@
-"""Modbus RTU поверх LoRaWAN: запросы, которые уходят downlink'ом, и разбор ответов.
-
-СИ-23-485 в режиме «Прозрачный радиоканал» отдаёт байты downlink'а в RS-485 как есть, а ответ
-ведомого возвращает uplink'ом в кадре Вега (причина 13, см. vega.py). Здесь обе стороны:
-    клиент (наш код):   read_request / write_request -> downlink;  parse_response <- uplink
-    сервер (эмулятор шкафа, research/cabinet.py): parse_request / build_response
-
-ДОПУЩЕНИЕ (проверить на железе по руководству Вега СИ-23-485): FPort команд прозрачного канала
-и то, что в ответе приходит полный кадр Modbus RTU с CRC.
-"""
+"""Обработка запросов Modbus RTU к эмулируемому шкафу."""
 from __future__ import annotations
 
 import struct
@@ -31,44 +22,6 @@ def check_crc(frame: bytes) -> bytes:
     if len(frame) < 4 or modbus_crc(frame[:-2]) != struct.unpack("<H", frame[-2:])[0]:
         raise ModbusError(f"неверный CRC или длина: {frame.hex()}")
     return frame[:-2]
-
-
-# ---------- клиент ----------
-def read_request(slave: int, start: int, count: int, func: int = READ_HOLDING) -> bytes:
-    if not 1 <= count <= 125:
-        raise ValueError("count 1..125")
-    return with_crc(struct.pack(">BBHH", slave, func, start, count))
-
-
-def write_request(slave: int, start: int, values: list[int]) -> bytes:
-    if len(values) == 1:
-        return with_crc(struct.pack(">BBHH", slave, WRITE_SINGLE, start, values[0]))
-    return with_crc(struct.pack(f">BBHHB{len(values)}H", slave, WRITE_MULTIPLE, start, len(values),
-                                len(values) * 2, *values))
-
-
-@dataclass
-class Response:
-    slave: int
-    func: int
-    values: list[int] | None = None   # прочитанные регистры
-    start: int | None = None          # для записи: адрес и количество/значение из эха
-    count: int | None = None
-    exception: int | None = None
-
-
-def parse_response(frame: bytes) -> Response:
-    pdu = check_crc(frame)
-    slave, func = pdu[0], pdu[1]
-    if func & 0x80:
-        return Response(slave, func & 0x7F, exception=pdu[2])
-    if func in (READ_HOLDING, READ_INPUT):
-        n = pdu[2]
-        return Response(slave, func, values=list(struct.unpack(f">{n // 2}H", pdu[3:3 + n])))
-    if func in (WRITE_SINGLE, WRITE_MULTIPLE):
-        start, x = struct.unpack(">HH", pdu[2:6])
-        return Response(slave, func, start=start, count=x)
-    raise ModbusError(f"неподдерживаемая функция 0x{func:02x}")
 
 
 # ---------- сервер (ведомый) ----------

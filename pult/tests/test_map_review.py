@@ -91,7 +91,7 @@ class ReviewTests(unittest.TestCase):
             room = None
             for kind in ("enterprise", "plant", "workshop", "room"):
                 room = st.create_location(DSN, room, uuid4().hex[:8], kind, kind)["id"]
-            original = load_map((Path(__file__).parent / "fixtures/cr110.yaml").read_bytes())
+            original = load_map((ROOT / "examples/cr110.yaml").read_bytes())
             draft = review.Draft(room_id=room, groups=original.groups)
             preview = review.preview(draft)
             self.assertEqual(len(preview["rows"]), 20)
@@ -115,7 +115,7 @@ class ReviewTests(unittest.TestCase):
             room = None
             for kind in ("enterprise", "plant", "workshop", "room"):
                 room = st.create_location(DSN, room, uuid4().hex[:8], kind, kind)["id"]
-            original = load_map((Path(__file__).parent / "fixtures/cr110.yaml").read_bytes())
+            original = load_map((ROOT / "examples/cr110.yaml").read_bytes())
             draft = review.Draft(room_id=room, groups=original.groups)
             preview = review.preview(draft)
             review.apply(review.Selection(**draft.model_dump(), token=preview["token"],

@@ -7,7 +7,6 @@ import secrets
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 
@@ -92,16 +91,6 @@ def issue_files(gateway_id):
         return {name: (folder / name).read_text() for name in ("ca.crt", "gw.crt", "gw.key")}
 
 
-def issue(gateway_id):
-    import io
-    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz") as archive:
-        for name, value in issue_files(gateway_id).items():
-            member = tarfile.TarInfo(name)
-            member.mode = 0o600
-            member.size = len(value.encode())
-            archive.addfile(member, io.BytesIO(value.encode()))
-
-
 def issuer():
     """Local only. Accept an EUI, never caller-provided OpenSSL options or paths."""
     import json
@@ -160,8 +149,6 @@ if __name__ == "__main__":
     os.umask(0o077)
     if sys.argv[1] == "prepare":
         prepare()
-    elif sys.argv[1] == "issue":
-        issue(sys.argv[2])
     elif sys.argv[1] == "issuer":
         issuer()
     elif sys.argv[1] == "token":
@@ -174,4 +161,4 @@ if __name__ == "__main__":
         if not (state["db"] and state["chirpstack"] and state["mqtt"] == "подключён"):
             raise SystemExit("Waiting for PostgreSQL, ChirpStack and MQTT")
     else:
-        raise SystemExit("Expected prepare, issue, issuer, health or token")
+        raise SystemExit("Expected prepare, issuer, health or token")

@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Эмулятор: Packet Forwarder + СИ-23 + (в --cabinet) шкаф. На заводе не нужен.
-
-    python3 sim.py --devices-file devices.json \
-        --polls ../configuration/polls.json --cabinet --interval 30
-"""
+"""Эмуляция Packet Forwarder, СИ-23 и ответов Modbus по карте опросов из архива БС."""
 import argparse
 import base64
 import json
@@ -17,10 +13,8 @@ import time
 from cryptography.hazmat.primitives.cmac import CMAC
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-GW_EUI = bytes.fromhex("0102030405060708")  # по умолчанию; меняется через --gw-eui
-DEV_EUI = bytes.fromhex("0011223344556677")
-JOIN_EUI = bytes.fromhex("0000000000000000")
-APP_KEY = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
+from .cabinet import Cabinet
+from .vega import build_frames
 
 # Каналы uplink и параметры RX2 по региону (должны совпадать с region_*.toml ChirpStack и global_conf.json БС)
 REGIONS = {
@@ -92,7 +86,7 @@ class Gateway:
     Downlink приходит на одну БС (обычно с лучшим rssi) — слушаем все сокеты.
     """
 
-    def __init__(self, host, port, eui=GW_EUI, extras=None):
+    def __init__(self, host, port, eui, extras=None):
         # extras: [(host, port, eui_bytes, rssi|None), ...]
         fallback_rssi = [-57, -72, -80, -88]
         self.links = [_Link(host, port, eui, fallback_rssi[0])]
@@ -152,7 +146,7 @@ class Gateway:
 
 
 class Device:
-    def __init__(self, gw, dev_eui=DEV_EUI, join_eui=JOIN_EUI, app_key=APP_KEY, freqs=(868.1,)):
+    def __init__(self, gw, dev_eui, join_eui, app_key, freqs):
         self.gw = gw
         self.dev_eui, self.join_eui, self.app_key = dev_eui, join_eui, app_key
         self.freqs = freqs
@@ -261,8 +255,6 @@ def _parse_also_gw(spec, host):
 
 
 def load_devices(path, freqs, gw):
-    if not path:
-        return [Device(gw, freqs=freqs)]
     return [Device(gw, bytes.fromhex(d["dev_eui"]), bytes.fromhex(d["join_eui"]), bytes.fromhex(d["app_key"]), freqs)
             for d in json.load(open(path))]
 
@@ -271,19 +263,15 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--host", default="127.0.0.1", help="адрес Gateway Bridge (UDP)")
     p.add_argument("--port", type=int, default=1700)
-    p.add_argument("--gw-eui", default=GW_EUI.hex(), help="Gateway ID основной эмулируемой БС")
+    p.add_argument("--gw-eui", required=True, help="Gateway ID основной эмулируемой БС")
     p.add_argument("--also-gw", action="append", default=[], metavar="EUI:PORT[:RSSI]",
                    help="ещё одна БС слышит тот же эфир (можно повторять); для проверки дедупа ChirpStack")
     p.add_argument("--region", choices=REGIONS, default="ru864")
-    p.add_argument("--devices-file", help="JSON с DevEUI/AppKey (пишет provision)")
-    p.add_argument("--uplinks", type=int, default=5, help="сколько uplink'ов на каждое устройство")
+    p.add_argument("--devices-file", required=True, help="Данные устройств из архива БС")
     p.add_argument("--interval", type=float, default=5, help="пауза между раундами, с")
-    p.add_argument("--confirmed", action="store_true")
-    p.add_argument("--polls", help="polls.json адаптера: DevEUI -> device_id и номера настроек")
+    p.add_argument("--polls", required=True, help="polls.json адаптера: DevEUI -> device_id и номера настроек")
     p.add_argument("--max-chunk", type=int, default=39, help="макс. байт данных в одном кадре Вега (1..39)")
     p.add_argument("--fport", type=int, default=2, help="FPort периодических кадров Вега")
-    p.add_argument("--cabinet", action="store_true",
-                   help="режим «шкаф»: класс C, периодический опрос + ответы на Modbus-команды из downlink'ов")
     p.add_argument("--cmd-fport", type=int, default=4, help="FPort прозрачного канала (команды Modbus и ответы)")
     p.add_argument("--slave", type=int, default=1, help="адрес Modbus-ведомого в шкафу")
     p.add_argument("--duration", type=float, default=0, help="сколько секунд работать в режиме шкафа (0 — пока не Ctrl+C)")
@@ -300,35 +288,7 @@ def main():
     gw.keepalive()
     gw.send_stat()
     devices = load_devices(a.devices_file, REGIONS[a.region]["up"], gw)
-    if a.cabinet:
-        run_cabinet(a, devices, gw)
-        return
-    for dev in devices:
-        dev.join()
-
-    acks = {d.dev_eui: False for d in devices}
-
-    def send(dev, fport, payload):
-        dev.uplink(fport, payload, confirmed=a.confirmed, ack=acks[dev.dev_eui])
-        acks[dev.dev_eui] = False
-        _, dl = gw.recv_downlink(3)  # окна RX1/RX2 (в симуляции принимаем сразу)
-        if dl:
-            target = next((d for d in devices if d.dev_addr == dl[1:5]), None)
-            if target:
-                acks[target.dev_eui] = target.handle_downlink(dl)
-
-    def pause():
-        end = time.monotonic() + a.interval
-        while time.monotonic() < end:
-            gw.keepalive()
-            time.sleep(0.2)
-
-    for n in range(a.uplinks):
-        for i, dev in enumerate(devices):
-            temp = int((21.5 + i * 2 + n * 0.3) * 100)
-            send(dev, 2, struct.pack(">hB", temp, 40 + n))
-        if n + 1 < a.uplinks:
-            pause()
+    run_cabinet(a, devices, gw)
 
 
 def run_cabinet(a, devices, gw):
@@ -339,10 +299,6 @@ def run_cabinet(a, devices, gw):
     Modbus-запрос, пришедший на --cmd-fport, исполняется шкафом, ответ уходит uplink'ом на тот же порт
     (кадр Вега, настройка 0, как в прозрачном режиме). Confirmed-downlink подтверждается ACK в ближайшем uplink'е.
     """
-    from cabinet import Cabinet
-    from sibur_chirpstack.vega import build_frames
-    if not a.polls:
-        raise SystemExit("--cabinet требует --polls")
     polls = json.load(open(a.polls))["devices"]
     devices = [d for d in devices if d.dev_eui.hex() in polls]
     if not devices:

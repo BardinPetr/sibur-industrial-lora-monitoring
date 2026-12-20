@@ -196,7 +196,3 @@ for index, (poll_id, values) in enumerate(SAMPLES, 1):
         "observed_at": f"2026-11-10T12:00:{index:02}Z",
         "registers": {str(route.start + offset): value for offset, value in enumerate(values)},
     })
-
-
-def get_modbus_data():
-    return MESSAGES

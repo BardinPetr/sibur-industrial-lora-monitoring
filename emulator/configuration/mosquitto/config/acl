@@ -1,6 +1,0 @@
-# Мост на сервере (compose): CN=gateway-bridge, топики всех БС.
-user gateway-bridge
-topic readwrite gateway/#
-
-# Мост на самой БС: CN сертификата = Gateway ID, только свои топики.
-pattern readwrite gateway/%u/#

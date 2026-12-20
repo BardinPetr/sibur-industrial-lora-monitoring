@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "pult/backend"), str(ROOT / "transform_service"), str(ROOT / "emulator")]
+sys.path[:0] = [str(ROOT / "pult/backend"), str(ROOT / "transform_service"), str(ROOT / "pult")]
 
 from service.core import JsonSink, Transformer
 from service.mqtt_io import _diagnose

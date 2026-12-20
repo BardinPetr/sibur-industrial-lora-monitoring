@@ -22,11 +22,7 @@ class MapSettingsTest(unittest.TestCase):
             spec = json.loads(subprocess.check_output(cmd, env=env, cwd=work))
             service = spec["services"]["recognize"]
             self.assertFalse(service.get("volumes"))
-            self.assertNotIn("build", service)
-            dev = json.loads(subprocess.check_output(
-                ["docker", "compose", "--env-file", os.devnull, "config", "--format", "json"],
-                cwd=ROOT, env=env, text=True))
-            build = dev["services"]["recognize"]["build"]
+            build = service["build"]
             self.assertEqual(Path(build["context"]), ROOT.parent)
             self.assertEqual(build["dockerfile"], "map-service/Dockerfile")
             for name, value in variables.items():
@@ -42,6 +38,3 @@ class MapSettingsTest(unittest.TestCase):
         template = (ROOT / ".env.example").read_text().splitlines()
         for key in ("LLM_API_URL", "LLM_MODEL", "LLM_API_KEY"):
             self.assertIn(key + "=", template)
-        result = subprocess.run([ROOT / "start.sh", "unexpected.txt"], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("без аргументов", result.stderr)

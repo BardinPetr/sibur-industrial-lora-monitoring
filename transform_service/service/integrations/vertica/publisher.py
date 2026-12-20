@@ -2,13 +2,13 @@
 import json
 import logging
 import os
-import signal
-import threading
+import re
 import time
 
 from confluent_kafka import Producer
 
 from .repository import VerticaRepository
+from .. import startup
 from ... import pipeline_stats
 
 log = logging.getLogger(__name__)
@@ -43,15 +43,21 @@ def publish_batch(producer, topic, repository, rows):
 
 
 def run():
-    interval = float(os.getenv("VERTICA_PUBLISH_INTERVAL", "5"))
-    if interval < 1:
-        raise ValueError("VERTICA_PUBLISH_INTERVAL must be at least 1 second")
-    topic = os.getenv("VERTICA_KAFKA_TOPIC", "measurements")
-    bootstrap = os.getenv("VERTICA_KAFKA_BOOTSTRAP", "kafka:9092")
-    metadata_refresh_interval = float(os.getenv("VERTICA_METADATA_REFRESH_INTERVAL", "60"))
-    if metadata_refresh_interval < 5:
-        raise ValueError("VERTICA_METADATA_REFRESH_INTERVAL must be at least 5 seconds")
+    stopping = startup.start("VERTICA_ENABLED")
+    if stopping is None:
+        return
+    bootstrap = startup.required("VERTICA_KAFKA_BOOTSTRAP")
+    for broker in bootstrap.split(","):
+        host, _, port = broker.partition(":")
+        if not startup.valid_host(host) or not startup.valid_port(port):
+            raise ValueError("VERTICA_KAFKA_BOOTSTRAP — брокеры в формате имя:порт через запятую без пробелов")
+    topic = startup.required("VERTICA_KAFKA_TOPIC")
+    if topic in (".", "..") or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,249}", topic):
+        raise ValueError("Проверьте имя темы VERTICA_KAFKA_TOPIC")
+    interval = startup.interval("VERTICA_PUBLISH_INTERVAL", 5, 1)
+    metadata_refresh_interval = startup.interval("VERTICA_METADATA_REFRESH_INTERVAL", 60, 5)
     repository = VerticaRepository(os.getenv("DATABASE_URL"), metadata_refresh_interval)
+    startup.READY.write_text("ready\n")
     producer = Producer({
         "bootstrap.servers": bootstrap,
         "message.timeout.ms": min(15000, repository.max_age * 1000),
@@ -59,10 +65,6 @@ def run():
         "queue.buffering.max.ms": 500,
         "socket.keepalive.enable": True,
     })
-
-    stopping = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
-    signal.signal(signal.SIGINT, lambda *_: stopping.set())
 
     log.info("Vertica publisher: Kafka %s topic %s every %ss", bootstrap, topic, interval)
     try:
@@ -80,4 +82,7 @@ def run():
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    run()
+    try:
+        run()
+    except ValueError as error:
+        raise SystemExit(str(error)) from None

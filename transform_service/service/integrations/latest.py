@@ -55,9 +55,12 @@ class LatestRepository:
     def __init__(self, database_url, metadata_refresh_interval=60):
         if not database_url:
             raise ValueError("DATABASE_URL is required for publishing")
-        self.max_age = int(os.getenv("MEASUREMENT_MAX_AGE_SECONDS", "90"))
+        try:
+            self.max_age = int(os.getenv("MEASUREMENT_MAX_AGE_SECONDS", "600"))
+        except ValueError:
+            raise ValueError("MEASUREMENT_MAX_AGE_SECONDS должен быть целым числом секунд") from None
         if self.max_age <= 0:
-            raise ValueError("MEASUREMENT_MAX_AGE_SECONDS must be positive")
+            raise ValueError("MEASUREMENT_MAX_AGE_SECONDS должен быть положительным")
         self.engine = create_engine(
             make_url(database_url).set(drivername="postgresql+psycopg"),
             connect_args={"connect_timeout": 3,

@@ -67,7 +67,7 @@ class PostgresTests(unittest.TestCase):
                     152,
                 )
             with repo.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-                conn.exec_driver_sql(Path("examples/revise_cc01.sql").read_text())
+                conn.exec_driver_sql((Path(__file__).parent / "fixtures/revise_cc01.sql").read_text())
             new = {**MESSAGES[0], "event_id":"new-version", "observed_at":"2026-11-11T00:00:00Z"}
             with patch.object(sink, "store", side_effect=OSError("disk unavailable")):
                 with self.assertRaises(OSError):

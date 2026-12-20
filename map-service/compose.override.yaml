@@ -1,6 +1,0 @@
-# Только в репозитории. Исходники распознавания находятся в ../pult/.
-services:
-  recognize:
-    build:
-      context: ..
-      dockerfile: map-service/Dockerfile

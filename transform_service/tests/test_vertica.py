@@ -1,6 +1,6 @@
 import unittest
 
-from service.integrations.scada.metadata import build_metadata, unit_index
+from service.integrations.metadata import build_metadata, unit_index
 from service.integrations.vertica.repository import build_rows
 
 
