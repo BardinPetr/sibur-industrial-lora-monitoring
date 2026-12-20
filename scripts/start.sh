@@ -63,10 +63,37 @@ if [[ ${1:-} == --check ]]; then
   echo 'Настройки проверены. Контейнеры не запускались, соединения с получателями не проверялись.'
   exit 0
 fi
+
+# Compose compares bind mount path strings. After replacing data/ the same
+# path can point to a different directory while a running service keeps the old one.
+check_mounts() {
+  local id mounts source target current mounted
+  for id in "$@"; do
+    mounts=$(docker inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s\t%s\n" .Source .Destination}}{{end}}{{end}}' "$id")
+    while IFS=$'\t' read -r source target; do
+      [[ $source == "$PWD/data/"* ]] || continue
+      # Some images use the bind itself as WORKDIR. It may no longer exist.
+      current=$(stat -Lc '%d:%i' "$source" 2>/dev/null || true)
+      mounted=$(docker exec -w / "$id" stat -Lc '%d:%i' "$target" 2>/dev/null || true)
+      if [[ -z $current || ( -n $mounted && $mounted != "$current" ) ]]; then
+        echo "Каталог ${source#"$PWD/"} заменён. Пересоздаю контейнеры с текущими каталогами."
+        recreate=(--force-recreate)
+        return
+      fi
+    done <<< "$mounts"
+  done
+}
+
 # Compose leaves old profiled services running when a profile is disabled.
 if (( ${#disabled[@]} )); then
   "${compose[@]}" --profile '*' stop "${disabled[@]}"
 fi
-"${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 180
+recreate=()
+running=$("${compose[@]}" ps --status running -q)
+if [[ -n $running ]]; then
+  mapfile -t ids <<< "$running"
+  check_mounts "${ids[@]}"
+fi
+"${compose[@]}" up -d "${recreate[@]}" --no-build --pull never --wait --wait-timeout 180
 "${compose[@]}" ps -a
 echo "Сервер запущен. Проверка на сервере — curl -fsS http://127.0.0.1:$PULT_PORT/api/health"

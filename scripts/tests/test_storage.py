@@ -12,6 +12,45 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class StorageTests(unittest.TestCase):
+    def test_start_reconnects_replaced_mount_without_restarting_healthy_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data/chirpstack").mkdir(parents=True)
+            (root / "ip").write_text("#!/bin/sh\necho '1: lo inet 127.0.0.1/8'\n")
+            (root / "ip").chmod(0o700)
+            cli = root / "docker"
+            cli.write_text(r"""#!/usr/bin/env bash
+set -eu
+case "$1" in
+    inspect) printf '%s\t%s\n' "$PWD/data/chirpstack" /etc/chirpstack ;;
+    exec) [[ "$*" == "exec -w / old stat -Lc %d:%i /etc/chirpstack" ]]; echo "$RUNNING_MOUNT" ;;
+    compose)
+        shift 5
+        case "$1" in
+            config) if [[ "$2" == --environment ]]; then cat .env; fi ;;
+            ps) if [[ "$2" == --status ]]; then echo old; fi ;;
+            --profile) exit 0 ;;
+            up) echo "$*" > up.args ;;
+            *) exit 99 ;;
+        esac ;;
+    *) exit 99 ;;
+esac
+""")
+            cli.chmod(0o700)
+            start = shutil.copy(ROOT / "scripts/start.sh", root)
+            shutil.copy(ROOT / "scripts/env.example", root)
+            (root / ".env").write_text((root / "env.example").read_text().replace("GENERATE_ON_INSTALL", "test"))
+            mount = (root / "data/chirpstack").stat()
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                       RUNNING_MOUNT=f"{mount.st_dev}:{mount.st_ino}")
+            subprocess.check_output([start], env=env)
+            self.assertNotIn("--force-recreate", (root / "up.args").read_text())
+            (root / "data").rename(root / "previous")
+            (root / "data/chirpstack").mkdir(parents=True)
+            subprocess.check_output([start], env=env)
+            self.assertIn("--force-recreate", (root / "up.args").read_text())
+            self.assertTrue((root / "previous/chirpstack").is_dir())
+
     def test_compose_keeps_state_in_local_data(self):
         config = json.loads(subprocess.check_output([
             "docker", "compose", "--env-file", "scripts/env.example",

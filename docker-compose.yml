@@ -140,6 +140,7 @@ services:
     command: [python, server_setup.py, token]
     depends_on: [chirpstack]
     environment:
+      CHIRPSTACK_API: &chirpstack-api ${CHIRPSTACK_API:-chirpstack:8080}
       CHIRPSTACK_ADMIN_USER: ${CHIRPSTACK_ADMIN_USER}
       CHIRPSTACK_ADMIN_PASSWORD: ${CHIRPSTACK_ADMIN_PASSWORD}
       CHIRPSTACK_TOKEN: ${CHIRPSTACK_TOKEN:-}
@@ -154,7 +155,7 @@ services:
       gateway-issuer: {condition: service_healthy}
     environment:
       <<: *app-env
-      CHIRPSTACK_API: chirpstack:8080
+      CHIRPSTACK_API: *chirpstack-api
       SCADA_TOPIC_TEMPLATE: ${SCADA_TOPIC_TEMPLATE:-}
       CHIRPSTACK_TOKEN: ${CHIRPSTACK_TOKEN:-}
       CHIRPSTACK_TOKEN_FILE: /credentials/api_token.txt

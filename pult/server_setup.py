@@ -126,9 +126,9 @@ def token():
     import grpc
     from chirpstack_api import api
     path = Path("/credentials/api_token.txt")
-    if os.getenv("CHIRPSTACK_TOKEN") or (path.is_file() and path.read_text().strip()):
+    if os.getenv("CHIRPSTACK_TOKEN", "").strip() or (path.is_file() and path.read_text().strip()):
         return
-    with grpc.insecure_channel("chirpstack:8080") as channel:
+    with grpc.insecure_channel(os.environ["CHIRPSTACK_API"]) as channel:
         client = api.InternalServiceStub(channel)
         for attempt in range(60):
             try:
@@ -136,11 +136,17 @@ def token():
                                     password=os.environ["CHIRPSTACK_ADMIN_PASSWORD"]), timeout=3)
                 break
             except grpc.RpcError as error:
-                if error.code() not in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED):
-                    raise SystemExit("ChirpStack login failed. Check administrator or provide data/secrets/api_token.txt.")
+                code = error.code()
+                if code in (grpc.StatusCode.UNAUTHENTICATED, grpc.StatusCode.PERMISSION_DENIED):
+                    raise SystemExit("ChirpStack отклонил вход. Проверьте CHIRPSTACK_ADMIN_USER и "
+                                     "CHIRPSTACK_ADMIN_PASSWORD или задайте CHIRPSTACK_TOKEN в .env.")
+                if code not in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED,
+                                grpc.StatusCode.INTERNAL, grpc.StatusCode.UNKNOWN):
+                    raise SystemExit(f"Сбой входа ChirpStack ({code.name}). Проверьте docker compose logs chirpstack.")
                 time.sleep(1)
         else:
-            raise SystemExit("ChirpStack API unavailable")
+            raise SystemExit(f"API ChirpStack не готов ({code.name}). Проверьте docker compose logs chirpstack postgres.")
+        print("ChirpStack доступен. Выпускаю ключ пульта.")
         key = client.CreateApiKey(
             api.CreateApiKeyRequest(api_key=api.ApiKey(name="sibur-pult", is_admin=True)),
             metadata=(("authorization", "Bearer " + auth.jwt),), timeout=10)
