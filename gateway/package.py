@@ -35,7 +35,7 @@ command_topic_template="gateway/{{{{ .GatewayID }}}}/command/#"
 type="generic"
 [integration.mqtt.auth.generic]
 servers=["ssl://{host}:{port}"]
-client_id="gw-{eui}"
+client_id="{eui}"
 ca_cert="certs/ca.crt"
 tls_cert="certs/gw.crt"
 tls_key="certs/gw.key"

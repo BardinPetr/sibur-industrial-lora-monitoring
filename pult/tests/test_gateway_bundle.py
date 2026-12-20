@@ -49,8 +49,24 @@ class StationBundleTest(unittest.TestCase):
                 self.assertIn(f"./{package.BINARY} -c ./bridge.toml", readme)
                 self.assertNotIn(base + "devices.json", tar.getnames())
                 self.assertFalse(any(n.endswith("ca.key") for n in tar.getnames()))
-                self.assertIn(b"ssl://127.0.0.1:18883", tar.extractfile(base + "bridge.toml").read())
-                self.assertIn(b'udp_bind="127.0.0.1:1700"', tar.extractfile(base + "bridge.toml").read())
+                config = tar.extractfile(base + "bridge.toml").read()
+                self.assertIn(b"ssl://127.0.0.1:18883", config)
+                self.assertIn(b'udp_bind="127.0.0.1:1700"', config)
+                self.assertIn(f'client_id="{EUI}"'.encode(), config)
+
+    def test_existing_simulator_kit_is_normalized_without_accepting_other_changes(self):
+        devices = [{"dev_eui": "0011223344556601"}, {"dev_eui": "0011223344556602"}]
+        path = self.work / "sim.tar.gz"
+        config = package.bridge_config(EUI, "127.0.0.1", 18883)
+        old = config.replace(b'client_id="', b'client_id="gw-')
+        with patch.object(package, "bridge_config", return_value=old):
+            path.write_bytes(self.bundle(devices=devices))
+        self.assertEqual(unpack(path, self.work), EUI)
+        self.assertEqual((self.work / "bridge.toml").read_bytes(), config)
+        with patch.object(package, "bridge_config", return_value=old + b"\nother=true\n"):
+            path.write_bytes(self.bundle(devices=devices))
+        with self.assertRaisesRegex(ValueError, "Конфигурация моста"):
+            unpack(path, self.work)
 
     def test_single_file_simulator_and_no_execution_of_shell_scripts(self):
         devices = [{"dev_eui": "0011223344556601"}, {"dev_eui": "0011223344556602"}]

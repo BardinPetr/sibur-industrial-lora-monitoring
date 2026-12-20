@@ -74,6 +74,8 @@ def unpack(path, work):
     if manifest["version"] != VERSION or sha256(found[BINARY]).hexdigest() != BINARIES[arch]:
         raise ValueError("Неизвестный бинарник Gateway Bridge")
     eui, host, port = manifest["gateway_id"], manifest["mqtt_host"], manifest["mqtt_port"]
+    # Older console downloads prefixed the Gateway ID. Validate the entire normalized file.
+    found["bridge.toml"] = found["bridge.toml"].replace(b'client_id="gw-', b'client_id="', 1)
     if (root != "bs-" + eui or host not in ("127.0.0.1", "localhost") or type(port) is not int
             or found["bridge.toml"] != bridge_config(eui, host, port)):
         raise ValueError("Конфигурация моста не соответствует локальному комплекту")
