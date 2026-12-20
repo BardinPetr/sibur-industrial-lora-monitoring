@@ -174,7 +174,7 @@ export const api = {
     a.click()
     a.remove()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000)
-    return a.download
+    return { file: a.download, room: r.headers.get('X-Simulator-Room') }
   },
   addGateway: (gateway_id: string, name?: string) =>
     req<Mutation>('/api/gateways', post('/api/gateways', { gateway_id, name })),

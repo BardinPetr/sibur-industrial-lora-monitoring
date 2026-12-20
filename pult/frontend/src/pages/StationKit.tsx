@@ -10,6 +10,7 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
   const [arch, setArch] = useState('')
   const [sim, setSim] = useState(false)
   const [file, setFile] = useState('')
+  const [room, setRoom] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -27,7 +28,9 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
   async function download() {
     setBusy(true); setFile(''); setError('')
     try {
-      setFile(await api.downloadKit(id, arch, sim))
+      const kit = await api.downloadKit(id, arch, sim)
+      setRoom(kit.room)
+      setFile(kit.file)
     } catch (e: any) {
       setError(e.message)
     } finally { setBusy(false) }
@@ -43,7 +46,7 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
         <label><input type="radio" name="mode" checked={!sim} onChange={() => select(false)} disabled={busy} /> Базовая станция</label>
         <label><input type="radio" name="mode" checked={sim} onChange={() => select(true)} disabled={busy} /> Локальный симулятор</label>
       </div>}
-      {sim ? <p>Пульт подготовит карту и два тестовых устройства. В архив войдут их ключи и сертификат шлюза. Данные пойдут после запуска симулятора.</p>
+      {sim ? <p>Пульт дополнит структуру и подготовит два тестовых устройства. Если адреса CR110 уже заняты, симулятор получит отдельное помещение. Данные пойдут после запуска симулятора.</p>
         : <>
           {config.local && <div className="warn">MQTT доступен только на этом компьютере. Для удалённой БС укажите адрес сервера в сети БС в MQTT_TLS_BIND и MQTT_SERVER_NAME до выпуска архива.</div>}
           <p>На БС выполните <code>uname -m</code> и выберите результат. В архиве будут программа для Linux, настройки, сертификаты и инструкция. Docker на БС не нужен.</p>
@@ -67,6 +70,7 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
     </>}
     {error && <div className="msg err" role="alert">{error}</div>}
     {file && <div className="msg ok" role="status">{sim ? <>
+      {room && <div>Помещение симулятора — <b>{room}</b>. {room.toUpperCase() !== 'CR110' && 'У него свои теги и темы MQTT. На экране CR110 эти данные не появятся.'}</div>}
       Запустите из корня репозитория, подставив путь к скачанному архиву.
       <code className="kit-command">./scripts/run-local-bs.sh ~/Downloads/{file}</code>
     </> : <>Перенесите {file} на станцию. Распакуйте в /opt и откройте README.txt. Адрес для Packet Forwarder — 127.0.0.1, оба порта — 1700.</>}</div>}

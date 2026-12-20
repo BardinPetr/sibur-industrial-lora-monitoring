@@ -69,9 +69,11 @@ def download(client, eui, body):
     try:
         certs = credentials(eui)
         devices = None
+        headers = {}
         if body.simulator:
             from demo_devices import prepare
-            devices = prepare(client, eui)
+            devices, room = prepare(client, eui)
+            headers["X-Simulator-Room"] = room
         payload = build_bundle(eui, config["host"], config["port"], body.arch, certs, devices)
     finally:
         issuing.release()
@@ -79,6 +81,7 @@ def download(client, eui, body):
     filename = f"{mode}-{eui}-{body.arch}.tar.gz"
     log.info("Issued gateway kit %s", filename)
     return Response(payload, media_type="application/gzip", headers={
+        **headers,
         "Content-Disposition": f'attachment; filename="{filename}"',
         "Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff",
     })

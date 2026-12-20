@@ -22,7 +22,7 @@ COPY pult/server_setup.py ./
 COPY --from=bridges /opt/bridges/ /opt/bridges/
 COPY gateway/ ./gateway/
 COPY transform_service/service/addressing.py ./transform_service/service/
-COPY transform_service/service/fixtures.py transform_service/service/templates.py transform_service/service/db_models.py transform_service/service/model.py ./demo_map/
+COPY transform_service/service/fixtures.py transform_service/service/templates.py transform_service/service/db_models.py transform_service/service/model.py ./transform_service/service/
 COPY pult/backend/ ./backend/
 COPY --from=ui /fe/dist/ ./static/
 ENV STATIC_DIR=/app/static

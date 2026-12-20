@@ -6,6 +6,7 @@ from sqlalchemy import DateTime, String, cast, create_engine, func, inspect, lit
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
+from .addressing import LOCATION_PATHS, object_path, topic_for
 from .db_models import (
     Base,
     DataKind,
@@ -331,19 +332,79 @@ def seed_demo(dsn):
         repo.engine.dispose()
 
 
-def populate_demo(repo):
-    """Insert the fixture into an already initialized database, without running DDL."""
-    with repo.sessions.begin() as session:
-        if session.scalar(select(func.count()).select_from(Template)):
-            return
+def _free_demo_room(session, topic_template):
+    """Keep the supplied CR110 addresses unless they would mix real and test readings."""
+    rows = session.execute(text(LOCATION_PATHS + """
+        SELECT codes, kinds FROM paths
+        WHERE EXISTS (SELECT FROM telemetry.instance i
+                      WHERE i.location_id = paths.id AND i.valid_to IS NULL)
+    """))
+    occupied = {path for codes, kinds in rows if (path := object_path(codes, kinds))}
+    prefix = ".".join(code.lower() for code, _, kind, _ in ASSETS
+                      if kind in ("enterprise", "plant", "workshop"))
+    try:
+        topics = {topic_for(path, topic_template) for path in occupied}
+        # A different enterprise can still use the same topic if the template
+        # omits {enterprise}. Check both the full tag path and the actual topic.
+        for n in range(len(occupied) + 2):
+            room = "CR110" if not n else ("SIM_CR110" if n == 1 else f"SIM_CR110_{n}")
+            base = f"{prefix}.{room.lower()}"
+            paths = [base if code == "ROOM" else f"{base}.{code.lower()}" for code in BINDINGS]
+            routes = {topic_for(path, topic_template) for path in paths}
+            if len(routes) == len(paths) and not topics.intersection(routes) and occupied.isdisjoint(paths):
+                return room
+    except (KeyError, ValueError, IndexError) as error:
+        raise TemplateUnavailable("Проверьте SCADA_TOPIC_TEMPLATE в настройках сервера.") from error
+    raise TemplateUnavailable("Темы симулятора совпадают с действующими. Добавьте {room} и {cabinet} в SCADA_TOPIC_TEMPLATE.")
 
+
+def populate_demo(repo, *, device_euis=None, topic_template="{plant}{title}/{room}/device/{cabinet}/rx"):
+    """Add simulator bindings once, preserving existing objects, names and assignments."""
+    with repo.sessions.begin() as session:
+        # Same lock order as interactive register map import.
+        session.execute(text("LOCK TABLE telemetry.instance, telemetry.device_setting, "
+                             "telemetry.location, telemetry.unit IN SHARE ROW EXCLUSIVE MODE"))
+        if device_euis is None and session.scalar(select(Template.id).limit(1)):
+            # The standalone seed-demo command only initializes an empty test database.
+            return
+        device_euis = device_euis or {}
+        conflict = session.scalar(select(DeviceSetting.device_eui).where(
+            DeviceSetting.device_eui.in_(device_euis.values()), DeviceSetting.valid_to.is_(None),
+            DeviceSetting.map_sha256 != "fixture",
+        ))
+        if conflict:
+            raise TemplateUnavailable(f"DevEUI {conflict} уже привязан к своей карте. Привязка сохранена.")
+        existing = session.execute(
+            select(DeviceSetting, Location.code)
+            .join(Instance, Instance.id == DeviceSetting.instance_id)
+            .join(Location, Location.id == Instance.location_id)
+            .where(DeviceSetting.map_sha256 == "fixture", DeviceSetting.device_name.in_(DEVICE_SETTINGS))
+        ).all()
+        if existing:
+            active = {(row.device_name, row.poll_id): code for row, code in existing
+                      if row.valid_to is None and row.device_eui in (None, device_euis.get(row.device_name))}
+            if set(active) != {(name, poll) for name, poll, _, _ in ROUTES}:
+                raise TemplateUnavailable("Изменены привязки тестовых СИ-23. Проверьте их в разделе «Устройства».")
+            return active["si23-demo-a", "room-env"]
+
+        room = _free_demo_room(session, topic_template)
         locations = {}
         for code, name, kind, parent in ASSETS:
+            actual = room if kind == "room" else code
+            parent_id = locations[parent].id if parent else None
+            current = session.scalar(select(Location).where(
+                Location.parent_id == parent_id, func.lower(Location.code) == actual.lower()
+            ))
+            if current:
+                if current.location_type != LocationKind(kind):
+                    raise TemplateUnavailable(f"В структуре код {actual} занят объектом другого типа.")
+                locations[code] = current
+                continue
             location = Location(
-                code=code,
-                name=name,
+                code=actual,
+                name=name if actual == code else f"Симулятор {actual}",
                 location_type=LocationKind(kind),
-                parent_id=locations[parent].id if parent else None,
+                parent_id=parent_id,
             )
             session.add(location)
             session.flush()
@@ -351,8 +412,11 @@ def populate_demo(repo):
         # ROOM is the simulator's route name for the room itself.
         locations["ROOM"] = locations["CR110"]
 
-        units = {code: Unit(code=code, name=name) for code, name in UNITS.items()}
-        session.add_all(units.values())
+        units = {u.code: u for u in session.scalars(select(Unit).where(Unit.code.in_(UNITS)))}
+        for code, name in UNITS.items():
+            if code not in units:
+                units[code] = Unit(code=code, name=name)
+                session.add(units[code])
         session.flush()
 
         template_by_block = {}
@@ -440,7 +504,7 @@ def populate_demo(repo):
             _, register_count, _ = LAYOUTS[layout_code][block_code]
             session.add(
                 DeviceSetting(
-                    device_eui=None,
+                    device_eui=device_euis.get(device_id),
                     device_name=device_id,
                     setting_number=setting_number,
                     poll_id=poll_id,
@@ -456,3 +520,4 @@ def populate_demo(repo):
                     ),
                 )
             )
+        return locations["ROOM"].code

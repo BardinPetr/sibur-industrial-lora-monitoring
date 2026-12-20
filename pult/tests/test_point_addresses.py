@@ -11,6 +11,7 @@ from pult.backend.map_import import MapImportError, import_device_map, preview_d
 from transform_service.service.addressing import topic_for
 from transform_service.service.integrations.scada.repository import ScadaRepository
 from transform_service.service.integrations.vertica.repository import VerticaRepository
+from transform_service.service.templates import PostgresTemplates, TemplateUnavailable, populate_demo
 
 DSN = os.getenv("EMPTY_TAG_DATABASE_URL")
 EUI = "0011223344556601"
@@ -127,3 +128,24 @@ class AddressTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) FROM telemetry.instance WHERE valid_to IS NULL").fetchone()[0], 2)
             self.assertEqual(conn.execute("SELECT count(*) FROM telemetry.template").fetchone()[0], 3)
         self.assertEqual(lake.rows(70), [])
+
+        # A real map owns CR110/CC01. Simulator export must keep its points and history.
+        repo = PostgresTemplates(DSN)
+        self.addCleanup(repo.engine.dispose)
+        devices = {"si23-demo-a": EUI, "si23-demo-b": "0011223344556602"}
+        with self.assertRaisesRegex(TemplateUnavailable, "DevEUI"):
+            populate_demo(repo, device_euis=devices)
+        devices["si23-demo-a"] = "00112233445566aa"
+        previous = preview()["settings"]
+        for _ in range(2):
+            self.assertEqual(populate_demo(repo, device_euis=devices), "SIM_CR110")
+        self.assertEqual(preview()["settings"], previous)
+        scada.metadata.refresh()
+        scada.validate_routes(TOPIC)
+        self.assertIn("aghk.pir.4400.cr110.cc01", scada.metadata.paths)
+        self.assertIn("aghk.pir.4400.sim_cr110.cc01", scada.metadata.paths)
+        with psycopg.connect(DSN) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM telemetry.measurement").fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT count(*) FROM telemetry.device_setting WHERE map_sha256='fixture'").fetchone()[0], 10)
+        self.assertEqual(repo.resolve_setting("renamed", devices["si23-demo-a"], 0,
+                                              "2026-12-03T11:51:53+00:00").poll_id, "cc01-env")

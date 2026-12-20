@@ -2,33 +2,25 @@
 import os
 import secrets
 
-import psycopg
 from fastapi import HTTPException
 
-from demo_map.templates import ROUTES, PostgresTemplates, populate_demo
+from transform_service.service.templates import PostgresTemplates, TemplateUnavailable, populate_demo
 from sibur_chirpstack import provision
 
 DEVICES = {"0011223344556601": "si23-demo-a", "0011223344556602": "si23-demo-b"}
 
 
 def ensure_map():
-    dsn = os.environ["DATABASE_URL"]
-    with psycopg.connect(dsn, connect_timeout=3) as db:
-        exists, other, demo = db.execute("""
-            SELECT EXISTS (SELECT FROM telemetry.template)
-                OR EXISTS (SELECT FROM telemetry.location)
-                OR EXISTS (SELECT FROM telemetry.parameter),
-                EXISTS (SELECT FROM telemetry.device_setting WHERE map_sha256 <> 'fixture'),
-                count(*) FROM telemetry.device_setting WHERE map_sha256 = 'fixture'
-        """).fetchone()
-    if other or (exists and demo != len(ROUTES)):
-        raise HTTPException(409, "В базе есть своя карта. Для симулятора нужна отдельная тестовая установка.")
-    if not exists:
-        repo = PostgresTemplates(dsn)
-        try:
-            populate_demo(repo)
-        finally:
-            repo.engine.dispose()
+    repo = PostgresTemplates(os.environ["DATABASE_URL"])
+    try:
+        return populate_demo(
+            repo, device_euis={name: eui for eui, name in DEVICES.items()},
+            topic_template=os.getenv("SCADA_TOPIC_TEMPLATE") or "{plant}{title}/{room}/device/{cabinet}/rx",
+        )
+    except TemplateUnavailable as error:
+        raise HTTPException(409, str(error)) from error
+    finally:
+        repo.engine.dispose()
 
 
 def prepare(client, gateway_id):
@@ -43,7 +35,7 @@ def prepare(client, gateway_id):
                     or device.tags.get("simulator_gateway") != gateway_id):
                 raise HTTPException(409, f"DevEUI {eui} уже занят. Чужие ключи не изменены.")
             existing[eui] = client.get_keys(eui)
-    ensure_map()
+    room = ensure_map()
     app = app or client.ensure_application(tenant, provision.APP_NAME)
     profile = None
     devices = []
@@ -58,4 +50,4 @@ def prepare(client, gateway_id):
             key = secrets.token_hex(16)
             client.set_otaa_keys(eui, key)
         devices.append(dict(dev_eui=eui, join_eui="0000000000000000", app_key=key))
-    return devices
+    return devices, room
