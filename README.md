@@ -13,10 +13,10 @@
 
 1. Подготовить ПК с Linux x86-64 (Ubuntu или Debian), Git, SSH, Bash, GNU coreutils, findutils, sed, tar и gzip.
 2. Установить Docker Engine с Buildx и Compose с поддержкой `--wait` по инструкции для [Ubuntu](https://docs.docker.com/engine/install/ubuntu/) или [Debian](https://docs.docker.com/engine/install/debian/). Предоставить разработчику доступ к Docker.
-3. Обеспечить доступ к GitHub по SSH, Docker Hub, npm, PyPI и `artifacts.chirpstack.io`. Скачать исходный код требуемой версии. Пример для ветки `fix/intg`
+3. Обеспечить доступ к GitHub по SSH, Docker Hub, npm, PyPI и `artifacts.chirpstack.io`. Клонировать репозиторий и перейти в его каталог.
 
 ```bash
-git clone --branch fix/intg git@github.com:BardinPetr/sibur-industrial-lora-monitoring.git
+git clone git@github.com:BardinPetr/sibur-industrial-lora-monitoring.git
 cd sibur-industrial-lora-monitoring
 ```
 
