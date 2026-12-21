@@ -113,7 +113,7 @@ def health():
 
 
 # ---------- конвейер данных (счётчики этапов из Redis) ----------
-PIPELINE_COUNTERS = ("received", "decoded", "rejected", "pending", "duplicate",
+PIPELINE_COUNTERS = ("received", "decoded", "rejected", "pending", "ignored", "duplicate",
                      "scada_published", "vertica_published")
 PIPELINE_STAGES = ("worker", "scada", "vertica")
 
@@ -259,7 +259,7 @@ def devices_bind(body: DeviceIn):
     else:
         msg = f"{name} ({eui}): привязано. Профиль СИ-23 и приложение созданы автоматически, " \
               "ключи записаны. Ждём join — статус сменится на «активно», " \
-              "данные появятся на вкладке «Данные»."
+              "для приёма измерений привяжите карту в разделе «Предприятие»."
     return {"ok": True, "created": not existed, "message": msg}
 
 
@@ -425,8 +425,8 @@ class BindIn(BaseModel):
 
 class RoomBinding(BaseModel):
     device_eui: str
-    counts: dict[int, StrictInt]
-    word_order: str
+    expected_ids: list[StrictInt] | None = None
+    word_order: str = "high_first"
 
 
 @app.post("/api/rooms/{room_id}/bind")
@@ -435,7 +435,7 @@ def bind_room_device(room_id: int, body: RoomBinding):
     device = _find_device_by_eui(eui)
     if device is None:
         raise HTTPException(404, "Сначала зарегистрируйте СИ-23 в разделе «Устройства».")
-    return _st(st.bind_room_device, room_id, eui, device.name, body.counts, body.word_order)
+    return _st(st.bind_room_device, room_id, eui, device.name, body.expected_ids, body.word_order)
 
 
 @app.post("/api/rooms/{room_id}/unbind")

@@ -90,7 +90,7 @@ def structure_tree(dsn: str) -> list[dict]:
         ))
         settings = _rows(conn.execute(
             "SELECT id, instance_id, device_eui, device_name, setting_number,"
-            " register_count, poll_id, word_order,"
+            " register_count, poll_id, word_order, map_sha256='simulator' AS simulator,"
             " CASE WHEN isfinite(valid_from) THEN valid_from END AS valid_from"
             " FROM telemetry.device_setting WHERE valid_to IS NULL ORDER BY id"
         ))
@@ -296,7 +296,8 @@ def active_blocks(conn, space_ids, skip=()):
         SELECT i.id, i.location_id, i.modbus_base_address AS base_address,
                l.name AS location_name, coalesce(room.id, l.id) AS space_id,
                GREATEST(MAX(s.modbus_offset + CASE WHEN p.raw_data_type='uint32' THEN 2 ELSE 1 END),
-                        MAX(d.register_count)) AS words,
+                        MAX(d.register_count) FILTER (WHERE d.setting_number IS NOT NULL
+                                                      AND d.map_sha256 <> 'simulator')) AS words,
                array_agg(DISTINCT p.transform_config->>'output_key') AS keys
           FROM telemetry.instance i
           JOIN telemetry.location l ON l.id=i.location_id
@@ -369,6 +370,7 @@ def insert_assignment(conn, location_id, template_id, base_address):
         " VALUES (%s, %s, %s, now()) RETURNING id",
         (location_id, template_id, base_address),
     ).fetchone()[0]
+    inherit_room_device(conn, space, [instance_id], tpl["words"])
     return {
         "ok": True, "instance_id": instance_id,
         "message": f"Шаблон {tpl['code']} назначен на {location[0]}: "
@@ -411,7 +413,34 @@ def unassign_template(dsn, instance_id) -> dict:
 
 # ---------- запись: привязка устройств (device_setting) ----------
 
-def bind_room_device(dsn, room_id, device_eui, device_name, counts, order):
+def _bind_blocks(conn, room_id, device_eui, device_name, order, widths):
+    # For address-based mappings the stored length is the map width, not the
+    # number of registers configured in the physical Modbus request.
+    with conn.cursor() as cur:
+        cur.executemany("""
+            INSERT INTO telemetry.device_setting
+            (device_eui, device_name, setting_number, poll_id, block_code, instance_id,
+             register_count, word_order, map_name, map_sha256, valid_from)
+            VALUES (%s,%s,NULL,%s,%s,%s,%s,%s,%s,'room',now())
+        """, [(device_eui, device_name, f"{device_eui}-i{i}", f"instance_{i}",
+               i, width, order, f"room-{room_id}") for i, width in widths.items()])
+
+
+def inherit_room_device(conn, room_id, instances, width):
+    """Only extend an explicit room binding. Never redistribute numbered polls."""
+    devices = conn.execute("""
+        SELECT DISTINCT d.device_eui, d.device_name, d.word_order
+          FROM telemetry.device_setting d JOIN telemetry.instance i ON i.id=d.instance_id
+          JOIN telemetry.location l ON l.id=i.location_id
+         WHERE d.valid_to IS NULL AND i.valid_to IS NULL
+           AND d.setting_number IS NULL AND d.map_sha256='room'
+           AND (l.id=%s OR (l.type='cabinet' AND l.parent_id=%s))
+    """, (room_id, room_id)).fetchall()
+    if len(devices) == 1:
+        _bind_blocks(conn, room_id, *devices[0], dict.fromkeys(instances, width))
+
+
+def bind_room_device(dsn, room_id, device_eui, device_name, expected_ids=None, order="high_first"):
     """Assign the reviewed map in one transaction. Keep all existing bindings."""
     if not HEX16_RE.fullmatch(device_eui) or not device_name or order not in WORD_ORDER:
         raise StructureError("Проверьте СИ-23 и порядок слов")
@@ -419,40 +448,30 @@ def bind_room_device(dsn, room_id, device_eui, device_name, counts, order):
         conn.execute("LOCK TABLE telemetry.instance, telemetry.device_setting, "
                      "telemetry.location IN SHARE ROW EXCLUSIVE MODE")
         blocks = active_blocks(conn, [room_id]).get(room_id, [])
-        if not blocks or {b["id"] for b in blocks} != counts.keys() or not conn.execute(
+        widths = {b["id"]: b["words"] for b in blocks}
+        stale = expected_ids is not None and sorted(expected_ids) != sorted(widths)
+        if not widths or stale or not conn.execute(
             "SELECT 1 FROM telemetry.location WHERE id=%s AND type='room'", (room_id,)
         ).fetchone():
             raise StructureError("Карта помещения изменилась или пуста. Откройте её заново.")
         active = conn.execute("""
-            SELECT instance_id, device_eui, setting_number, register_count, word_order
+            SELECT instance_id, device_eui, setting_number, word_order
             FROM telemetry.device_setting WHERE valid_to IS NULL
             AND (device_eui=%s OR instance_id=ANY(%s))
-        """, (device_eui, list(counts))).fetchall()
-        bound = set()
-        for instance, eui, number, width, previous_order in active:
-            if instance not in counts or device_eui != eui or number is not None:
+        """, (device_eui, list(widths))).fetchall()
+        for instance, eui, number, previous_order in active:
+            if instance not in widths or device_eui != eui or number is not None:
                 raise StructureError("Устройство или карта уже привязаны. Существующие опросы сохранены.")
-            if counts[instance] != width or order != previous_order:
-                raise StructureError("Для изменения действующих настроек сначала отвяжите СИ-23.")
-            bound.add(instance)
+            if order != previous_order:
+                raise StructureError("Для изменения порядка слов сначала отвяжите СИ-23.")
+            del widths[instance]
         ranges = []
-        for block in sorted(blocks, key=lambda b: b["base_address"]):
-            instance = block["id"]
-            count = counts[instance]
-            if type(count) is not int or not block["words"] <= count <= 125:
-                raise StructureError(f"{block['location_name']} — укажите от {block['words']} до 125 регистров")
-            check_block(ranges, block["location_id"], block["base_address"], count, [])
-            ranges.append({**block, "words": count})
-            if instance in bound:
-                continue
-            conn.execute("""
-                INSERT INTO telemetry.device_setting
-                (device_eui, device_name, setting_number, poll_id, block_code, instance_id,
-                 register_count, word_order, map_name, map_sha256, valid_from)
-                VALUES (%s,%s,NULL,%s,%s,%s,%s,%s,%s,'room',now())
-            """, (device_eui, device_name, f"{device_eui}-i{instance}", f"instance_{instance}",
-                  instance, count, order, f"room-{room_id}"))
-    return {"ok": True, "message": f"Карта привязана к {device_name}. Диапазонов — {len(blocks)}."}
+        for block in blocks:
+            check_block(ranges, block["location_id"], block["base_address"], block["words"], [])
+            ranges.append(block)
+        if widths:
+            _bind_blocks(conn, room_id, device_eui, device_name, order, widths)
+    return {"ok": True, "message": f"Карта помещения привязана к {device_name}."}
 
 
 def unbind_room_device(dsn, room_id, expected_ids):

@@ -200,7 +200,7 @@ function Differences({ rows, selected, toggle, apply }: {
       </table>
     </div>
     <div className="cat-row">
-      <p className="hint">Новые объекты создаются без опросов. Существующие привязки переносятся при изменении.</p>
+      <p className="hint">Новые объекты используют СИ-23 помещения, если он привязан ко всей карте. Отдельные опросы сохраняются.</p>
       <button className="btn" disabled={!selected.length} onClick={apply}>Перенести выбранные…</button>
     </div>
   </>
@@ -368,7 +368,7 @@ export default function MapReview({ focusId, navigate }: Props) {
       <p>{target.name}</p>
       <p>Новых объектов {chosen.length - changed.length} · изменяемых {changed.length} · затронутых опросов {changed.reduce((n, r) => n + r.settings, 0)}</p>
       {!!changed.length && <div className="warn">Перенесём существующие привязки для {changed.map(r => label(r.name)).join(', ')}. Проверьте конфигурацию самого устройства отдельно.</div>}
-      <p>Объекты вне выбора останутся без изменений. Новым объектам назначьте опросы в помещении.</p>
+      <p>Объекты вне выбора останутся без изменений. При общей привязке новые объекты получат СИ-23 помещения.</p>
       <div className="cat-row">
         <button className="btn" disabled={!!busy} onClick={apply}>{busy || 'Подтвердить перенос'}</button>
         <button className="btn secondary" disabled={!!busy} onClick={() => setConfirming(false)}>Назад к сверке</button>

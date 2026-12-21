@@ -1,6 +1,7 @@
 """Шкаф за СИ-23-485: карта регистров из polls.json, дрейф аналогов, Modbus RTU на downlink."""
 import random
 import struct
+import time
 
 from .modbus import parse_request, build_response, ModbusError
 from .vega import build_frames
@@ -75,7 +76,8 @@ class Cabinet:
             number = poll.get("setting", i)
             words = self.poll_data(i)
             response = bytes((self.slave, 3, len(words))) + words
-            frames = build_frames(number, response, max_chunk, start_address=poll["start_address"])
+            frames = build_frames(number, response, max_chunk, start_address=poll["start_address"],
+                                  timestamp=int(time.time()))
             result.append((number, poll["poll_id"], frames))
         return result
 

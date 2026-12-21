@@ -41,9 +41,9 @@ def _diagnose(_client, _userdata, msg):
         report = json.loads(msg.payload)
         if not isinstance(report, dict) or not isinstance(report.get("event_id"), str):
             return
-        if report.get("status") not in ("decoded", "rejected", "pending", "duplicate", "failed"):
+        if report.get("status") not in ("decoded", "rejected", "pending", "ignored", "duplicate", "failed"):
             return
-        if not all(isinstance(report.get(k), (str, type(None))) for k in ("asset", "order", "poll", "error")):
+        if not all(isinstance(report.get(k), (str, type(None))) for k in ("asset", "order", "poll", "error", "note")):
             return
         if not all(isinstance(report.get(k), (int, type(None))) for k in ("start", "count", "version")):
             return

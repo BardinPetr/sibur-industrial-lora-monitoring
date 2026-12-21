@@ -266,6 +266,28 @@ class ServiceTests(unittest.TestCase):
         event = decode_chirpstack(topic, part(1, 0), parts)
         self.assertEqual((event["start_address"], event["words"]), (0, [1, 1]))
 
+    def test_time_separates_incomplete_replies_on_same_setting(self):
+        parts = ChirpStackFragments()
+
+        def part(stamp, idx, chunk):
+            return parts.add("eui", "device", 6, 0, 4, 2, idx, chunk, "id", "now", b"event", 0, stamp)
+
+        self.assertIsNone(part(100, 0, b"aa"))
+        self.assertIsNone(part(200, 1, b"dd"))
+        self.assertEqual(part(100, 1, b"bb")["chunk"], b"aabb")
+        self.assertEqual(part(200, 0, b"cc")["chunk"], b"ccdd")
+
+    def test_service_frames_do_not_mask_bad_data(self):
+        eui = "0011223344556601"
+        topic = f"application/demo/device/{eui}/event/up"
+        for port, size in ((2, 15), (3, 43)):
+            event = {"deviceInfo": {"devEui": eui, "deviceName": "Вега"},
+                     "fPort": port, "time": "2026-12-11T19:00:00Z",
+                     "deduplicationId": "service", "object": {"reason": 0},
+                     "data": base64.b64encode(bytes(size)).decode()}
+            self.assertEqual(self.worker.handle(topic, json.dumps(event).encode()), ("ignored", None))
+            self.reject_raw(topic, json.dumps({**event, "data": "AA=="}).encode())
+
     def test_chirpstack_reason_6_uses_timestamped_modbus_header(self):
         samples = [
             (
@@ -360,16 +382,14 @@ class ServiceTests(unittest.TestCase):
         )
 
     def test_incomplete_block(self):
-        self.assertIn(
-            "missing=['257']",
-            self.reject_event({**MESSAGES[0], "registers": {"256": 100}}),
-        )
+        status, path = self.handle({**MESSAGES[0], "registers": {"256": 100}})
+        self.assertEqual(status, "decoded")
+        self.assertEqual(read(path)["data"], {"temperature_c": 1.0})
 
     def test_extra_register(self):
-        self.assertIn(
-            "extra=['258']",
-            self.reject_event({**MESSAGES[0], "registers": {"256": 1, "257": 2, "258": 3}}),
-        )
+        status, path = self.handle({**MESSAGES[0], "registers": {"256": 1, "257": 2, "258": 3}})
+        self.assertEqual(status, "decoded")
+        self.assertEqual(read(path)["data"], {"temperature_c": 0.01, "humidity_pct": 0.02})
 
     def test_invalid_register_types(self):
         for word in (True, -1, 65536, 1.5, "23"):

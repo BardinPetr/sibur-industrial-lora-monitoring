@@ -137,7 +137,8 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(len(device["settings"]), 20)
                 for poll in device["settings"]:
                     route = repo.resolve_setting(radios[eui], eui, poll["setting"], "now")
-                    self.assertEqual((route.start, route.count), (poll["start_address"], poll["count"]))
+                    self.assertEqual(route.start, poll["start_address"])
+                    self.assertEqual(poll["count"], 48 if route.start == 0 else route.count)
                     points += len(route.parameters)
             self.assertEqual(points, 138)
             with psycopg.connect(DSN) as conn:
@@ -152,6 +153,13 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(next(r for r in simulator_map.rooms() if r["id"] == room)["radios"], radios)
             plan[other].append(plan[eui].pop(0))
             self.assertEqual(simulator_map.bind_room(room, radios), (code, plan))
+            for radio, polls in plan.items():
+                for poll in polls:
+                    start = poll["start_address"]
+                    route, = repo.resolve_range(radios[radio], radio, start, start + 1, "now")
+                    self.assertEqual(route.start, start)
+                    second = next(v for v in radios if v != radio)
+                    self.assertEqual(repo.resolve_range(radios[second], second, start, start + 1, "now"), [])
             st.bind_device(DSN, "0101010101010101", "other", 0, instance)
             with self.assertRaises(HTTPException) as error:
                 simulator_map.bind_room(room, radios)
@@ -171,31 +179,29 @@ class ReviewTests(unittest.TestCase):
             blocks = st.active_blocks(conn, [room])[room]
         a, b = [v["id"] for v in sorted(blocks, key=lambda x: x["base_address"])]
         eui = uuid4().hex[:16]
-        def bind(counts, radio=eui):
-            st.bind_room_device(DSN, room, radio, "Вега", counts, "high_first")
+        def bind(expected, radio=eui):
+            st.bind_room_device(DSN, room, radio, "Вега", expected)
 
-        with self.assertRaises(st.StructureError):
-            bind({a: 2})
-        with self.assertRaises(st.StructureError):
-            bind({a: 2, b: 1})
+        for stale in ([a], [b, a, a]):
+            with self.assertRaises(st.StructureError):
+                bind(stale)
         with psycopg.connect(DSN) as conn:
             self.assertFalse(conn.execute("SELECT id FROM telemetry.device_setting WHERE device_eui=%s",
                                           (eui,)).fetchall())
-        bind({a: 2, b: 2})
-        bind({a: 2, b: 2})
+        bind([a, b])
+        bind([a, b])
         with self.assertRaises(st.StructureError):
-            bind({a: 2, b: 2}, uuid4().hex[:16])
+            bind([a, b], uuid4().hex[:16])
         with self.assertRaises(st.StructureError):
             st.bind_device(DSN, eui, "Вега", 2, a)
         repo = PostgresTemplates(DSN)
         self.addCleanup(repo.engine.dispose)
-        for number in (0, 1, 237):
-            for start, instance in ((256, a), (272, b)):
-                route = repo.resolve_setting("Вега", eui, number, "now", start)
-                self.assertEqual((route.start, route.count, route.parameters[0].instance_id), (start, 2, instance))
-        for start in (None, 0, 257, 288):
-            with self.assertRaises(TemplateUnavailable):
-                repo.resolve_setting("Вега", eui, 0, "now", start)
+        for start, instance in ((256, a), (272, b)):
+            route, = repo.resolve_range("Вега", eui, start + 1, start + 2, "now")
+            self.assertEqual((route.start, route.count, route.parameters[0].instance_id), (start, 2, instance))
+        self.assertEqual(repo.resolve_range("Вега", eui, 0, 48, "now"), [])
+        with self.assertRaises(TemplateUnavailable):
+            repo.resolve_setting("Вега", eui, 0, "now")
         with psycopg.connect(DSN) as conn:
             ids = [r[0] for r in conn.execute(
                 "SELECT id FROM telemetry.device_setting WHERE device_eui=%s AND valid_to IS NULL", (eui,))]
@@ -204,9 +210,91 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(st.StructureError):
             st.unbind_room_device(DSN, room, ids[:1])
         st.unbind_room_device(DSN, room, ids)
-        self.assertEqual(repo.resolve_setting("Вега", eui, 0, before, 272).start, 272)
+        self.assertEqual(repo.resolve_range("Вега", eui, 272, 274, before)[0].start, 272)
         with self.assertRaises(TemplateUnavailable):
-            repo.resolve_setting("Вега", eui, 0, "now", 272)
+            repo.resolve_range("Вега", eui, 272, 274, "now")
+
+    def test_realistic_replies_and_room_extension(self):
+        import base64
+        import json
+        import tempfile
+        from datetime import datetime, timezone
+        from struct import pack
+
+        import psycopg
+        from emulator.vega import build_frames
+        from service.core import JsonSink, Transformer
+        from service.templates import PostgresTemplates
+
+        eui = uuid4().hex[:16]
+        repo = PostgresTemplates(DSN)
+        self.addCleanup(repo.engine.dispose)
+        worker = Transformer(repo, JsonSink(self.enterContext(tempfile.TemporaryDirectory())))
+        topic = f"application/test/device/{eui}/event/up"
+        self.enterContext(patch.object(rooms.db, "DATABASE_URL", DSN))
+        room = None
+        for kind in ("enterprise", "plant", "workshop", "room"):
+            room = st.create_location(DSN, room, uuid4().hex[:8], kind, kind)["id"]
+
+        def apply(groups, selected):
+            draft = review.Draft(room_id=room, groups=groups)
+            snapshot = review.preview(draft)
+            review.apply(review.Selection(**draft.model_dump(), token=snapshot["token"], selected=selected))
+
+        def send(start, words, expected="decoded", setting=99):
+            data = bytes([1, 3, 2 * len(words)]) + pack(f">{len(words)}H", *words)
+            frames = build_frames(setting, data, start_address=start, timestamp=1797015400)
+            for i, frame in enumerate(frames):
+                event = {
+                    "deduplicationId": uuid4().hex, "time": datetime.now(timezone.utc).isoformat(),
+                    "deviceInfo": {"deviceName": "Вега", "devEui": eui},
+                    "data": base64.b64encode(frame).decode(),
+                    "object": {"reason": 6, "setting": setting, "startAddress": start,
+                               "totalSize": len(data), "packetIndex": i,
+                               "packetCount": len(frames), "chunkSize": len(frame) - 13}}
+                status, path = worker.handle(topic, json.dumps(event).encode())
+                self.assertEqual(status, expected if i + 1 == len(frames) else "pending")
+            if path:
+                return json.loads(path.read_text())["data"]
+
+        groups = load_map((ROOT / "examples/cr110.yaml").read_bytes()).groups
+        apply(groups, ["ROOM", "CC01", "CC02"])
+        st.bind_room_device(DSN, room, eui, "Вега")
+        words = [2359, 2324, 2386, 2275, 0, 12287, 4592, 2277, 7603, 242] + [0] * 38
+        values = send(0, words, setting=0)
+        self.assertEqual((len(values), values["dust_room"]), (16, 0.12287))
+        joined = send(255, [99, 2834, 3754, 0] + [7] * 13 + [1925, 1200, 1, 0])
+        self.assertEqual((len(joined), joined["CC01.temp"], joined["CC02.temp"]), (12, 28.34, 19.25))
+        self.assertTrue(joined["CC02.door_open"])
+        self.assertEqual(send(256, [2300, 4600]), {"temp": 23, "hum": 46})
+        self.assertEqual(len(send(258, [0])), 4)
+        self.assertEqual(send(3, [2000, 1]), {"temp_room_4": 20})
+        self.assertEqual(send(5, [20, 6300]), {"hum_room": 63})
+        send(4, [1], "ignored")
+        send(22, [33, 99], "ignored")
+        with psycopg.connect(DSN) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT count(*) FROM telemetry.measurement m JOIN telemetry.device_setting d "
+                "ON m.instance_id=d.instance_id WHERE d.device_eui=%s", (eui,)).fetchone()[0], 36)
+
+        # Add a new point in the spare words, and a new cabinet, without rebinding.
+        extra = groups[0].fields[0].model_copy(update={"offset": 22, "key": "extra"})
+        groups[0].fields.append(extra)
+        apply(groups, ["ROOM", "CC03"])
+        self.assertEqual(send(22, [2650]), {"extra": 26.5})
+        self.assertEqual(send(288, [2000]), {"temp": 20})
+
+        # A previous release could store 48 as the room poll size. An unused
+        # tail must not shadow a newly mapped cabinet in that range.
+        with psycopg.connect(DSN) as conn:
+            conn.execute("UPDATE telemetry.device_setting SET register_count=48 WHERE device_eui=%s "
+                         "AND valid_to IS NULL AND instance_id IN (SELECT id FROM telemetry.instance "
+                         "WHERE location_id=%s)", (eui, room))
+        another = series(1, 32).model_copy(update={"prefix": "X"})
+        apply([another], ["X01"])
+        all_values = send(0, words)
+        self.assertEqual(all_values["X01.temp"], 0)
+        self.assertEqual(len(all_values), 20)
 
     def test_diff_cutover_noop_and_stale_selection(self):
         with patch.object(rooms.db, "DATABASE_URL", DSN):

@@ -26,7 +26,7 @@ export const childrenOf: Record<string, string[]> = {
 }
 
 export function instanceSize(instance: StructureInstance, templates: Map<number, Template>) {
-  return Math.max(templates.get(instance.template_id)?.words ?? 0, ...instance.settings.map(s => s.register_count))
+  return Math.max(templates.get(instance.template_id)?.words ?? 0, ...instance.settings.filter(s => s.setting_number !== null && !s.simulator).map(s => s.register_count))
 }
 
 export function occupied(objects: StructureNode[], templates: Map<number, Template>, exclude?: number) {

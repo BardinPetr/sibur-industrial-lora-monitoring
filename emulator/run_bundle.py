@@ -44,7 +44,12 @@ def room_polls(devices):
                         or type(scale) not in (int, float) or not 0 < scale < float("inf")
                         or (unit is not None and not isinstance(unit, str))):
                     raise ValueError("Неверный параметр в карте опросов")
-        plan[eui] = dict(device_id=device["device_id"], settings=settings)
+        # On the recorded SI-23 the first poll includes spare words up to
+        # register 47. Keep this test pattern clear of the next mapped block.
+        next_base = min((s["start_address"] for s in settings if s["start_address"]), default=65536)
+        polls = [dict(s, count=max(s["count"], min(48, next_base))) if s["start_address"] == 0 else s
+                 for s in settings]
+        plan[eui] = dict(device_id=device["device_id"], settings=polls)
     return {"devices": plan}
 
 

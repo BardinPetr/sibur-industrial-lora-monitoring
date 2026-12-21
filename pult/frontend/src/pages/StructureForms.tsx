@@ -63,17 +63,13 @@ export function StructureForm({ editor, node, index, room, templates, close, don
   </Modal>
 }
 
-function RoomDevice({ node, templates, save }: Props & { node: StructureNode }) {
-  const rows = [node, ...node.children].flatMap(n => n.instances.map(i => ({
-    label: n === node ? 'Общие датчики' : n.code, instance: i, width: templates.get(i.template_id)?.words ?? 0,
-  }))).sort((a, b) => a.instance.base_address - b.instance.base_address)
-  const previous = rows.flatMap(r => r.instance.settings)[0]
+function RoomDevice({ node, save }: Props & { node: StructureNode }) {
+  const blocks = [node, ...node.children].flatMap(n => n.instances)
+  const previous = blocks.flatMap(i => i.settings)[0]
   const [devices, setDevices] = useState<Device[]>()
   const [error, setError] = useState('')
   const [eui, setEui] = useState(previous?.device_eui ?? '')
   const [order, setOrder] = useState(previous?.word_order ?? 'high_first')
-  const [counts, setCounts] = useState<Record<number, number>>(() => Object.fromEntries(
-    rows.map(({instance: i, width}) => [i.id, i.settings[0]?.register_count ?? width])))
   useEffect(() => { api.devices().then(setDevices).catch(e => setError(e.message)) }, [])
   if (error) return <div className="msg err">{error}</div>
   if (!devices) return <p>Загружаем устройства…</p>
@@ -85,21 +81,15 @@ function RoomDevice({ node, templates, save }: Props & { node: StructureNode }) 
         {devices.map(d => <option key={d.dev_eui} value={d.dev_eui}>{d.name} · {d.dev_eui}</option>)}
       </select>
     </Field>
-    <p className="hint">Сверьте начальный регистр и число регистров каждого запроса с конфигуратором СИ-23. Пульт использует адрес из пакета Modbus RTU. Настройки устройства останутся прежними.</p>
-    <div className="ent-scroll"><table>
-      <thead><tr><th>Объект</th><th>Начальный регистр</th><th>Регистров</th></tr></thead>
-      <tbody>{rows.map(({label, instance: i, width}) => <tr key={i.id}>
-        <td>{label}</td><td>{i.base_address} · {hex(i.base_address)}</td>
-        <td><input aria-label={`Регистров · ${label} · ${i.base_address}`} type="number" min={width} max={125}
-          value={counts[i.id] || ''} disabled={!!i.settings.length}
-          onChange={e => setCounts({...counts, [i.id]: Number(e.target.value)})} /></td>
-      </tr>)}</tbody>
-    </table></div>
-    <Field label="Порядок слов uint32"><select value={order} disabled={!!previous} onChange={e => setOrder(e.target.value)}>
-      <option value="high_first">Старшее первым</option><option value="low_first">Младшее первым</option>
-    </select></Field>
+    <p className="hint">Карта помещения «{node.name}» и его шкафов будет связана с одним СИ-23. Сервер сопоставит показания по адресам регистров.</p>
+    {!previous && <details>
+      <summary>Порядок слов для 32-битных значений</summary>
+      <Field label="Порядок слов uint32"><select value={order} onChange={e => setOrder(e.target.value)}>
+        <option value="high_first">Старшее первым</option><option value="low_first">Младшее первым</option>
+      </select></Field>
+    </details>}
     <button className="btn" disabled={!devices.some(d => d.dev_eui === eui)}
-      onClick={() => save(() => api.bindRoom(node.id, eui, counts, order))}>Привязать карту</button>
+      onClick={() => save(() => api.bindRoom(node.id, eui, blocks.map(i => i.id), order))}>Привязать карту</button>
   </>
 }
 
@@ -231,13 +221,14 @@ function Assignment({ node, room, templates, previous, save }: TargetProps & { p
   const start = integer(base)
   const ranges = occupied(room ? [room, ...room.children] : [node], templates, previous?.id)
   const settings = previous?.settings ?? []
-  const words = Math.max(template?.words ?? 0, ...settings.map(s => s.register_count))
+  const legacy = settings.filter(s => s.setting_number !== null && !s.simulator)
+  const words = Math.max(template?.words ?? 0, ...legacy.map(s => s.register_count))
   const keys = new Set(node.instances.filter(i => i.id !== previous?.id)
     .flatMap(i => templates.get(i.template_id)?.slots.map(s => s.output_key) ?? []))
   const duplicate = template?.slots.find(s => keys.has(s.output_key))
   const error = template && (checkAddress(start, words, ranges) ||
     (duplicate && `Ключ ${duplicate.output_key} уже есть в этом объекте`) ||
-    (settings.some(s => s.register_count < template.words) && 'Новый шаблон не помещается в действующий опрос'))
+    (legacy.some(s => s.register_count < template.words) && 'Новый шаблон не помещается в действующий опрос'))
   const apply = () => save(async () => {
     if (previous) return rooms.replace(previous, id, start)
     await api.assignTemplate(node.id, id, start)

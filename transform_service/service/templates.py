@@ -1,4 +1,5 @@
 """Resolve register polls and persist measurements with SQLAlchemy ORM."""
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 
@@ -65,22 +66,18 @@ class FixtureTemplates:
             raise TemplateUnavailable("Unknown device and poll")
         return result
 
-    def resolve_setting(self, device_id, _device_eui, setting, observed_at, start_address=None):
+    def resolve_range(self, device_id, device_eui, start, end, observed_at):
+        if device_id not in DEVICE_SETTINGS:
+            raise TemplateUnavailable("Unknown device")
+        return [replace(route, poll_id=poll) for (name, poll), route in self.routes.items()
+                if name == device_id and route.start < end and start < route.start + route.count]
+
+    def resolve_setting(self, device_id, _device_eui, setting, observed_at):
         poll_id = poll_for_setting(device_id, setting)
         if poll_id is None:
             raise TemplateUnavailable("Unknown device and setting")
         route = self.resolve(device_id, poll_id, observed_at)
-        return Poll(
-            route.asset_code,
-            route.layout_code,
-            route.layout_version,
-            route.block_code,
-            route.start,
-            route.count,
-            route.word_order,
-            route.parameters,
-            poll_id,
-        )
+        return replace(route, poll_id=poll_id)
 
 
 class PostgresTemplates:
@@ -169,32 +166,35 @@ class PostgresTemplates:
                 raise TemplateUnavailable("Unknown device and poll")
             return self._resolve_mapping(session, mapping, observed_at)
 
-    def resolve_setting(self, device_id, device_eui, setting, observed_at, start_address=None):
+    def resolve_range(self, device_id, device_eui, start, end, observed_at):
+        """Route one addressed reply to all overlapping blocks bound at measurement time."""
         self._ensure_mapping_table()
-        timestamp = cast(
-            literal(observed_at, type_=String()),
-            DateTime(timezone=True),
-        )
-        with self.sessions() as session:
-            if start_address is not None:
-                # Modbus RTU frames (04/06) identify the actual range, even
-                # after a technician reorders polls in the Vega configurator.
-                matches = session.scalars(
-                    select(DeviceSetting).join(Instance, Instance.id == DeviceSetting.instance_id)
-                    .where(
-                        DeviceSetting.device_eui == device_eui.lower(),
+        timestamp = cast(literal(observed_at, type_=String()), DateTime(timezone=True))
+        base = Instance.modbus_base_address
+        query = (select(DeviceSetting).join(Instance, Instance.id == DeviceSetting.instance_id)
+                 .where(DeviceSetting.device_eui == device_eui.lower(),
                         DeviceSetting.valid_from <= timestamp,
                         (DeviceSetting.valid_to.is_(None)) | (DeviceSetting.valid_to > timestamp),
                         Instance.valid_from <= timestamp,
-                        (Instance.valid_to.is_(None)) | (Instance.valid_to > timestamp),
-                        Instance.modbus_base_address == start_address,
-                    ).limit(2)
-                ).all()
-                if len(matches) > 1:
-                    raise TemplateUnavailable(f"Несколько назначений для начального регистра {start_address}")
-                if matches:
-                    return self._resolve_mapping(session, matches[0], observed_at)
-                raise TemplateUnavailable(f"Нет привязки для СИ-23 {device_eui}, начальный регистр {start_address}")
+                        (Instance.valid_to.is_(None)) | (Instance.valid_to > timestamp)))
+        with self.sessions() as session:
+            matches = session.scalars(query.where(base < end, base + DeviceSetting.register_count > start)
+                                      .order_by(base)).all()
+            if not matches and session.scalar(query.limit(1)) is None:
+                raise TemplateUnavailable(f"Нет привязки для СИ-23 {device_eui} на момент измерения")
+            routes = [self._resolve_mapping(session, mapping, observed_at) for mapping in matches]
+            # Older room assignments may include an unused tail of the physical poll.
+            routes = [route for route in routes if route.start + route.count > start]
+            for previous, current in zip(routes, routes[1:]):
+                if previous.start + previous.count > current.start:
+                    raise TemplateUnavailable(f"Пересечение назначений СИ-23 {device_eui}, регистр {current.start}")
+            return routes
+
+    def resolve_setting(self, device_id, device_eui, setting, observed_at):
+        """Legacy frames without a start register can only identify a configured poll."""
+        self._ensure_mapping_table()
+        timestamp = cast(literal(observed_at, type_=String()), DateTime(timezone=True))
+        with self.sessions() as session:
             mapping = session.scalar(
                 select(DeviceSetting).where(
                     DeviceSetting.device_eui == device_eui.lower(),
@@ -294,28 +294,27 @@ class PostgresTemplates:
             rows[0][1],
             mapping.block_code,
             base_register,
-            mapping.register_count,
+            (max(p.offset + p.word_count for p in parameters)
+             if mapping.setting_number is None else mapping.register_count),
             mapping.word_order,
             tuple(parameters),
             mapping.poll_id,
         )
 
-    def record(self, result, route, received_at):
-        if any(parameter.instance_id is None or parameter.slot_number is None
-               for parameter in route.parameters):
-            raise RuntimeError("Database poll parameter is missing its instance or slot id")
+    def record(self, blocks, received_at):
+        """Commit all measurements from one reply in the same transaction."""
         with self.sessions.begin() as session:
-            session.add_all(
-                Measurement(
-                    instance_id=parameter.instance_id,
-                    slot_number=parameter.slot_number,
-                    value=float(result["data"][parameter.output_key]),
-                    received_at=received_at,
-                    measured_at=result["observed_at"],
-                )
-                for parameter in route.parameters
-            )
-        return result
+            for route, result in blocks:
+                for parameter in route.parameters:
+                    if parameter.instance_id is None or parameter.slot_number is None:
+                        raise RuntimeError("Database poll parameter is missing its instance or slot id")
+                    session.add(Measurement(
+                        instance_id=parameter.instance_id,
+                        slot_number=parameter.slot_number,
+                        value=float(result["data"][parameter.output_key]),
+                        received_at=received_at,
+                        measured_at=result["observed_at"],
+                    ))
 
 
 def _validate_schema(engine):

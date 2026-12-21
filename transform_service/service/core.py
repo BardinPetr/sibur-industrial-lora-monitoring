@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,6 +27,10 @@ CHIRPSTACK_UP_TOPIC = re.compile(
     r"application/[^/]+/device/([0-9a-fA-F]{16})/event/up"
 )
 log = logging.getLogger(__name__)
+
+
+class Ignored(Exception):
+    """Well-formed uplink without applicable measurements."""
 
 
 class Rejected(ValueError):
@@ -171,7 +176,16 @@ def parse_vega_frame(frame):
     return fields, chunk
 
 
-def parse_vega_fragment(value, obj):
+def raw_frame(encoded):
+    if not isinstance(encoded, str):
+        raise Rejected("Invalid base64 ChirpStack data")
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise Rejected("Invalid base64 ChirpStack data") from error
+
+
+def parse_vega_fragment(value, obj, *, frame=None):
     encoded = value.get("data")
     raw_chunk = None
     object_fields = {
@@ -186,12 +200,8 @@ def parse_vega_fragment(value, obj):
         raise Rejected("Invalid Vega fragment metadata")
 
     if encoded is not None:
-        if not isinstance(encoded, str):
-            raise Rejected("Invalid base64 ChirpStack data")
-        try:
-            frame = base64.b64decode(encoded, validate=True)
-        except (ValueError, binascii.Error) as error:
-            raise Rejected("Invalid base64 ChirpStack data") from error
+        if frame is None:
+            frame = raw_frame(encoded)
         fields, raw_chunk = parse_vega_frame(frame)
         legacy_fields = None
         if len(frame) >= VEGA_HEADER.size:
@@ -280,13 +290,14 @@ class ChirpStackFragments:
         self.pending = {}
 
     def add(self, dev_eui, device_name, reason, setting, total_size, packet_count,
-            packet_index, chunk, event_id, observed_at, payload, start_address=None):
+            packet_index, chunk, event_id, observed_at, payload, start_address=None, device_time=None):
         now = time.monotonic()
         self.pending = {
             key: frame for key, frame in self.pending.items()
             if now - frame["updated_at"] <= self.timeout
         }
-        key = (dev_eui.lower(), setting)
+        # Measurements from different cycles can arrive out of order on the same setting.
+        key = (dev_eui.lower(), setting, device_time)
         frame = self.pending.get(key)
         metadata = (device_name, reason, total_size, packet_count, start_address)
         if frame and frame["metadata"] != metadata:
@@ -384,6 +395,12 @@ def decode_chirpstack(topic, value, fragments=None, payload=b""):
     reason = integer_number(obj.get("reason"))
     if reason is None or reason < 0:
         raise Rejected("Invalid object.reason")
+    frame = raw_frame(value["data"]) if value.get("data") is not None else None
+    if reason == 0 and frame and frame[0] == 0:
+        if value.get("fPort") == 2 and len(frame) == 15:
+            raise Ignored("Служебные показания СИ-23")
+        if value.get("fPort") == 3 and len(frame) == 43:
+            raise Ignored("Настройки СИ-23")
     setting = integer_number(obj.get("setting"))
     if setting is None or setting < 0:
         raise Rejected("Invalid object.setting")
@@ -394,7 +411,10 @@ def decode_chirpstack(topic, value, fragments=None, payload=b""):
         if fragments is None:
             raise Rejected("Fragment reassembly is required for reason != 13")
         (frame_reason, setting, total_size, packet_count, packet_index,
-         start_address, chunk) = parse_vega_fragment(value, obj)
+         start_address, chunk) = parse_vega_fragment(value, obj, frame=frame)
+        device_time = None
+        if frame_reason in (5, 6):
+            device_time = int.from_bytes(frame[1:5], "little") if frame else integer_number(obj.get("timestamp"))
         # 125 words, plus the optional Modbus RTU header and CRC.
         if total_size is None or not 1 <= total_size <= 255:
             raise Rejected("Invalid object.totalSize")
@@ -406,11 +426,13 @@ def decode_chirpstack(topic, value, fragments=None, payload=b""):
             raise Rejected("Invalid Vega fragment size")
         assembled = fragments.add(
             dev_eui, device_name, frame_reason, setting, total_size, packet_count, packet_index,
-            chunk, deduplication_id, timestamp, payload, start_address,
+            chunk, deduplication_id, timestamp, payload, start_address, device_time,
         )
         if assembled is None:
             return None
         words = words_from_chunk(assembled["chunk"])
+        if start_address is not None and start_address + len(words) > 65536:
+            raise Rejected("Modbus register range exceeds 65535")
         deduplication_id = assembled["event_id"]
         timestamp = assembled["observed_at"]
         payload_sha256 = assembled["payload_sha256"]
@@ -529,6 +551,42 @@ class Transformer:
         self.timeout = timeout
         self.fragments = ChirpStackFragments()
 
+    def _routes(self, event):
+        device, at = event["device_id"], event["observed_at"]
+        if "registers" in event:
+            return [self.templates.resolve(device, event["poll_id"], at)]
+        start = event["start_address"]
+        if start is None:
+            return [self.templates.resolve_setting(device, event["device_eui"], event["setting"], at)]
+        return self.templates.resolve_range(device, event["device_eui"], start, start + len(event["words"]), at)
+
+    def _convert(self, route, raw, event):
+        # A multi-word value must be complete within this reply. Never reuse
+        # words from a previous poll or invent zeroes for absent registers.
+        registers = {address - route.start: word for address, word in raw.items()
+                     if route.start <= address < route.start + route.count}
+        parameters = tuple(p for p in route.parameters
+                           if all(i in registers for i in range(p.offset, p.offset + p.word_count)))
+        if not parameters:
+            return None
+        route = replace(route, parameters=parameters)
+        readings = run_starlark(route, registers, self.timeout)
+        measurements = [
+            {"key": p.output_key, "parameter_code": p.code,
+             "parameter_template": p.template_code, "parameter_version": p.version,
+             "library_version": p.library_version, "register_address": route.start + p.offset,
+             "data_type": p.data_type, "unit_code": p.unit, "value": readings[p.output_key]}
+            for p in parameters
+        ]
+        return route, {
+            "poll_id": route.poll_id or event["poll_id"], "asset_id": route.asset_code,
+            "observed_at": event["observed_at"], "profile": route.block_code,
+            "template_version": route.layout_version,
+            "layout": {"code": route.layout_code, "version": route.layout_version},
+            "start_address": route.start, "word_order": route.word_order,
+            "data": readings, "measurements": measurements,
+        }
+
     def handle(self, topic, payload, *, retained=False, qos=1, diagnostic=None):
         try:
             log.info(
@@ -553,69 +611,56 @@ class Transformer:
                 event_id, device, event.get("device_eui"), event.get("setting"), poll,
                 event["observed_at"], event.get("words", event.get("registers")),
             )
-            if "setting" in event and "device_eui" in event:
-                route = self.templates.resolve_setting(
-                    device, event["device_eui"], event["setting"], event["observed_at"],
-                    start_address=event.get("start_address"),
-                )
-                poll = route.poll_id or poll
+            routes = self._routes(event)
+            start = event.get("start_address")
+            if "registers" in event:
+                raw = {int(address): word for address, word in event["registers"].items()}
+                start = min(raw)
             else:
-                route = self.templates.resolve(device, poll, event["observed_at"])
+                if start is None:
+                    start = routes[0].start
+                raw = dict(enumerate(event["words"], start))
+            log.debug("Register block event_id=%s registers=%s", event_id, raw)
+            if diagnostic is not None:
+                diagnostic.update(start=start, count=len(raw), words=event.get("words"))
+            if len(routes) == 1:
+                route = routes[0]
+                poll = route.poll_id or poll
+                if diagnostic is not None:
+                    diagnostic.update(asset=route.asset_code, poll=poll, order=route.word_order,
+                                      version=route.layout_version)
             identity = event.get("device_eui", device)
             key = hashlib.sha256(f"{identity}/{poll}/{event_id}".encode()).hexdigest()
             digest = event.get("payload_sha256") or hashlib.sha256(payload).hexdigest()
             path = self.sink.root / "decoded" / f"{key}.json"
-            database = self.templates if isinstance(self.templates, PostgresTemplates) else None
-            log.info(
-                "Route resolved device=%s poll=%s setting=%s profile=%s start=%d "
-                "register_count=%d word_order=%s template_version=%d parameters=%d",
-                device, poll, event.get("setting"), route.block_code, route.start,
-                route.count, route.word_order, route.layout_version, len(route.parameters),
-            )
-            if diagnostic is not None:
-                diagnostic.update(asset=route.asset_code, start=route.start, count=route.count,
-                                  poll=poll, order=route.word_order, version=route.layout_version,
-                                  words=event.get("words"))
             if self.sink.check_replay(path, digest):
                 log.info("Duplicate event event_id=%s device=%s poll=%s", event_id, device, poll)
                 return "duplicate", path
 
-            raw = (event["registers"] if "registers" in event else
-                   {str(route.start + index): word for index, word in enumerate(event["words"])})
-            log.debug("Register block event_id=%s registers=%s", event_id, raw)
-            expected = {str(route.start + offset) for offset in range(route.count)}
-            if raw.keys() != expected:
-                raise Rejected(f"Register block mismatch: missing={sorted(expected - raw.keys())}, "
-                               f"extra={sorted(raw.keys() - expected)}")
-            registers = {int(address) - route.start: word for address, word in raw.items()}
-            readings = run_starlark(route, registers, self.timeout)
-            measurements = [
-                {"key": p.output_key, "parameter_code": p.code,
-                 "parameter_template": p.template_code, "parameter_version": p.version,
-                 "library_version": p.library_version, "register_address": route.start + p.offset,
-                 "data_type": p.data_type, "unit_code": p.unit, "value": readings[p.output_key]}
-                for p in route.parameters
-            ]
-            result = {
-                "event_id": event_id, "device_id": device, "poll_id": poll,
-                "asset_id": route.asset_code, "observed_at": event["observed_at"],
-                "profile": route.block_code, "template_version": route.layout_version,
-                "layout": {"code": route.layout_code, "version": route.layout_version},
-                "start_address": route.start, "word_order": route.word_order,
-                "payload_sha256": digest, "data": readings, "measurements": measurements,
-            }
-            if database:
-                result = database.record(result, route, received_at)
+            blocks = [block for route in routes if (block := self._convert(route, raw, event))]
+            if not blocks:
+                raise Ignored("В ответе нет полных параметров из карты")
+            result = {"event_id": event_id, "device_id": device, "payload_sha256": digest}
+            if len(blocks) == 1:
+                result.update(blocks[0][1])
+            else:
+                result["blocks"] = [block for _, block in blocks]
+                result["data"] = {f"{route.asset_code}.{key}": value
+                                  for route, block in blocks for key, value in block["data"].items()}
+            if isinstance(self.templates, PostgresTemplates):
+                self.templates.record(blocks, received_at)
             self.sink.store(path, result)
-            log.info(
-                "Event decoded event_id=%s device=%s poll=%s measurements=%s values=%s output=%s",
-                event_id, device, poll, len(measurements), readings, path,
-            )
-            # Also handles a simultaneous write of the same event from another worker.
+            log.info("Event decoded event_id=%s device=%s poll=%s measurements=%s values=%s output=%s",
+                     event_id, device, poll, len(result["data"]), result["data"], path)
             self.sink.check_replay(path, digest)
             if diagnostic is not None:
-                diagnostic["data"] = readings
+                diagnostic["data"] = result["data"]
             return "decoded", path
+        except Ignored as skip:
+            log.info("Ignored MQTT message topic=%s reason=%s", topic, skip)
+            if diagnostic is not None:
+                diagnostic["note"] = str(skip)
+            return "ignored", None
         except (Rejected, TemplateUnavailable) as error:
             if diagnostic is not None:
                 diagnostic["error"] = str(error)[:512]

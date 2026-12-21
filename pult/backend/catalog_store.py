@@ -154,7 +154,8 @@ def switch_instances(conn, replacements, base_addresses=None):
     instances = st._rows(conn.execute(
         """
         SELECT i.id, i.location_id, l.code, l.name, i.modbus_base_address AS base_address,
-               MIN(d.register_count) AS min_count, MAX(d.register_count) AS max_count
+               MIN(d.register_count) FILTER (WHERE d.setting_number IS NOT NULL AND d.map_sha256 <> 'simulator') AS min_count,
+               MAX(d.register_count) FILTER (WHERE d.setting_number IS NOT NULL AND d.map_sha256 <> 'simulator') AS max_count
           FROM telemetry.instance i JOIN telemetry.location l ON l.id=i.location_id
           LEFT JOIN telemetry.device_setting d ON d.instance_id=i.id AND d.valid_to IS NULL
          WHERE i.id=ANY(%s) AND i.valid_to IS NULL
@@ -210,11 +211,13 @@ def switch_instances(conn, replacements, base_addresses=None):
             (device_eui,device_name,setting_number,poll_id,block_code,instance_id,
              register_count,word_order,map_name,map_sha256,valid_from)
         SELECT d.device_eui,d.device_name,d.setting_number,d.poll_id,d.block_code,m.new_id,
-               d.register_count,d.word_order,d.map_name,
+               CASE WHEN d.setting_number IS NULL OR d.map_sha256='simulator'
+                    THEN m.width ELSE d.register_count END,d.word_order,d.map_name,
                CASE WHEN d.map_sha256 IN ('fixture','simulator','room') THEN d.map_sha256 ELSE 'manual' END,%s
           FROM closed d
-          JOIN unnest(%s::integer[], %s::integer[]) m(old_id,new_id) ON m.old_id=d.instance_id
-        """, (at, list(new_ids), at, list(new_ids), list(new_ids.values()))
+          JOIN unnest(%s::integer[], %s::integer[], %s::integer[]) m(old_id,new_id,width) ON m.old_id=d.instance_id
+        """, (at, list(new_ids), at, list(new_ids), list(new_ids.values()),
+              [templates[replacements[i]]["words"] for i in new_ids])
     )
     st.validate_addresses(conn, spaces)
     return new_ids

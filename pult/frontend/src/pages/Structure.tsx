@@ -234,7 +234,7 @@ function Floor({ room, node, templates, pick, editing, create, series }: {
   const cabinets = room.children
   const groups = new Map<string, StructureNode[]>()
   const settings = [room, ...cabinets].flatMap(n => n.instances.flatMap(i => i.settings))
-  const devices = new Set(settings.map(s => s.device_name))
+  const devices = new Set(settings.map(s => s.device_name + (s.device_eui ? ` · ${s.device_eui}` : '')))
   for (const cabinet of cabinets) {
     const label = cabinet.instances.map(i => i.template_name).join(' + ') || 'Без шаблона'
     const list = groups.get(label) ?? []
@@ -243,7 +243,7 @@ function Floor({ room, node, templates, pick, editing, create, series }: {
   }
   return <div className="card ent-floor">
     <h2>Состав помещения</h2>
-    <div className="hint">Шкафов · {cabinets.length} &nbsp; Опросов · {settings.length}
+    <div className="hint">Шкафов · {cabinets.length} &nbsp; Устройств · {devices.size}
       {devices.size > 0 && <div>{[...devices].join(', ')}</div>}</div>
     {editing && <div className="ent-row ent-room-actions">
       <button className="btn" onClick={create}>Добавить шкаф</button>
@@ -257,7 +257,7 @@ function Floor({ room, node, templates, pick, editing, create, series }: {
       <h3>{label} · {items.length}</h3>
       <div className="ent-cabinets">{items.map(n => {
         const bound = n.instances.filter(i => i.settings.length).length
-        const title = !n.instances.length ? 'Без шаблона' : !bound ? 'Без опроса' : bound < n.instances.length ? 'Часть блоков без опроса' : 'Опрос назначен'
+        const title = !n.instances.length ? 'Без шаблона' : !bound ? 'Без устройства' : bound < n.instances.length ? 'Привязан частично' : 'Устройство привязано'
         return <button key={n.id} onClick={() => pick(n.id)} aria-pressed={node.id === n.id}
           title={n.name + ' · ' + title} className={bound ? 'ent-bound' : ''}>
           <svg width="30" height="38" viewBox="0 0 30 38" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -335,8 +335,8 @@ function Details({ node, templates, navigate, edit, remove, headingRef, editing,
         </div>}
         {i.settings.map(s => <div key={s.id} className="ent-setting">
           <b>{s.device_name} · {s.setting_number === null ? 'По адресу регистра' : 'Опрос №' + s.setting_number}</b>
-          <small className="mono">{s.device_eui ?? 'По имени устройства'} · {s.poll_id}</small>
-          <small>Регистров · {s.register_count} · {s.word_order === 'low_first' ? 'младшее' : 'старшее'} слово первым</small>
+          <small className="mono">{s.device_eui ?? 'По имени устройства'}</small>
+          <small>{s.setting_number !== null && `Регистров · ${s.register_count} · `}{s.word_order === 'low_first' ? 'младшее' : 'старшее'} слово первым</small>
           {editing && s.device_eui && s.setting_number !== null && <div className="ent-row">
             <button className="ent-link" onClick={() => edit({ kind: 'bind', instance: i, setting: s })}>Изменить опрос</button>
             <button className="ent-link ent-error" onClick={() => remove(

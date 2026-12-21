@@ -72,7 +72,8 @@ def _snapshot(conn, room_id):
     blocks = st._rows(conn.execute(
         """SELECT i.id, i.location_id, i.template_id, i.modbus_base_address AS base,
                   array_remove(array_agg(d.id ORDER BY d.id), NULL) AS settings,
-                  min(d.register_count) AS capacity, max(d.register_count) AS reserved
+                  min(d.register_count) FILTER (WHERE d.setting_number IS NOT NULL AND d.map_sha256 <> 'simulator') AS capacity,
+                  max(d.register_count) FILTER (WHERE d.setting_number IS NOT NULL AND d.map_sha256 <> 'simulator') AS reserved
              FROM telemetry.instance i LEFT JOIN telemetry.device_setting d
                ON d.instance_id=i.id AND d.valid_to IS NULL
             WHERE i.valid_to IS NULL AND i.location_id=ANY(%s)
@@ -98,7 +99,7 @@ def _snapshot(conn, room_id):
 
 def _classify(row, group, blocks):
     if not blocks:
-        return "new", "Шаблон и назначение без подключения устройства"
+        return "new", "Новый объект карты помещения"
     if len(blocks) > 1:
         return "conflict", "Несколько блоков опроса. Проверьте разделение в карточке объекта."
     block = blocks[0]
@@ -239,4 +240,4 @@ def apply(body: Selection):
         for args in additions:
             st.insert_assignment(conn, *args)
         st.validate_addresses(conn, [a[0] for a in additions])
-        return {"ok": True, "message": f"Применено объектов: {len(body.selected)}. Новые опросы не назначались."}
+        return {"ok": True, "message": f"Применено объектов: {len(body.selected)}. Настройки самого устройства не изменились."}

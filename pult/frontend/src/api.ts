@@ -42,8 +42,9 @@ export type Measurement = {
 }
 
 export type Report = {
-  status: 'decoded' | 'pending' | 'duplicate' | 'rejected' | 'failed'
+  status: 'decoded' | 'ignored' | 'pending' | 'duplicate' | 'rejected' | 'failed'
   event_id: string
+  note?: string
   error?: string
   data?: Record<string, number | boolean>
   start?: number
@@ -103,6 +104,7 @@ export type StructureSetting = {
   device_eui: string | null
   device_name: string
   setting_number: number | null
+  simulator?: boolean
   register_count: number
   word_order?: string
   poll_id: string
@@ -255,8 +257,8 @@ export const api = {
     req<Mutation & { instance_id: number }>('/api/assignments', post('/api/assignments', { location_id, template_id, base_address })),
   unassignTemplate: (instance_id: number) =>
     req<Mutation>(`/api/assignments/${instance_id}`, { method: 'DELETE' }),
-  bindRoom: (id: number, device_eui: string, counts: Record<number, number>, word_order: string) =>
-    req<Mutation>(`/api/rooms/${id}/bind`, post('', { device_eui, counts, word_order })),
+  bindRoom: (id: number, device_eui: string, expected_ids: number[], word_order: string) =>
+    req<Mutation>(`/api/rooms/${id}/bind`, post('', { device_eui, expected_ids, word_order })),
   unbindRoom: (id: number, ids: number[]) =>
     req<Mutation>(`/api/rooms/${id}/unbind`, post('', ids)),
   bindSetting: (device_eui: string, device_name: string, setting_number: number, instance_id: number, word_order = 'high_first', register_count?: number, expected_setting_id?: number | null) =>

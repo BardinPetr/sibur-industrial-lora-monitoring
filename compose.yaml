@@ -203,7 +203,7 @@ services:
 
   scada-publisher:
     <<: *transform
-    extra_hosts: ["host.docker.internal:host-gateway"] # dev-only
+    extra_hosts: ["host.docker.internal:host-gateway"]
     healthcheck: &publisher-health
       test: [CMD-SHELL, test -s /tmp/publisher-ready]
       interval: 3s
@@ -230,7 +230,7 @@ services:
 
   vertica-publisher:
     <<: *transform
-    extra_hosts: ["host.docker.internal:host-gateway"] # dev-only
+    extra_hosts: ["host.docker.internal:host-gateway"]
     healthcheck: *publisher-health
     command: [python, -m, service, publish-vertica]
     environment:

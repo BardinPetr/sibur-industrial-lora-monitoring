@@ -130,11 +130,12 @@ def create_series(room_id: int, body: SeriesIn):
         occupied = st.active_blocks(conn, [room_id]).get(room_id, [])
         _validate_series(body.cabinets, templates[0]["words"] if templates else 0, occupied)
         ids = [_create(conn, room_id, c.name, "cabinet", c.name)["id"] for c in body.cabinets]
-        conn.execute(
+        inserted = conn.execute(
             "INSERT INTO telemetry.instance (location_id, template_id, modbus_base_address, valid_from)"
-            " SELECT dst, %s, addr, now() FROM unnest(%s::integer[], %s::integer[]) AS m(dst, addr)",
+            " SELECT dst, %s, addr, now() FROM unnest(%s::integer[], %s::integer[]) AS m(dst, addr) RETURNING id",
             (body.template_id, ids, [c.base_address for c in body.cabinets]),
         )
+        st.inherit_room_device(conn, room_id, [row[0] for row in inserted], templates[0]["words"])
         st.validate_addresses(conn, ids)
         return {"ok": True, "ids": ids, "message": f"Создано шкафов — {len(ids)}"}
 

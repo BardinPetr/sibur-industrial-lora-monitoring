@@ -5,7 +5,7 @@ import { hex } from './CatalogShared'
 import { pathTo } from '../structureApi'
 
 const statuses = {
-  decoded: 'Преобразовано', rejected: 'Отклонено', failed: 'Сбой',
+  decoded: 'Преобразовано', ignored: 'Пропущено', rejected: 'Отклонено', failed: 'Сбой',
   pending: 'Ожидание частей', duplicate: 'Повтор',
 }
 
@@ -26,6 +26,7 @@ function Packet({ event, result }: {event: EventRow; result?: Report}) {
         <pre>{JSON.stringify(event.object ?? null, null, 2)}</pre>
       </details>
       <h3>Выход · {result ? statuses[result.status] : 'нет ответа преобразователя'}</h3>
+      {result?.note && <p className="hint">{result.note}</p>}
       {result?.error && <div className="msg err">{result.error}</div>}
       {!result && <p className="hint">Проверьте работу преобразователя и общий топик диагностики. Сохранённые измерения доступны ниже.</p>}
       {result?.poll && <p>{result.poll} · v{result.version} · {result.count} рег. · {result.order}</p>}
@@ -98,10 +99,11 @@ export default function Data({focusId, navigate}: Props) {
     const result = results(e)
     if (issuesOnly && !failed(e, result)) return false
     if (!filter) return true
-    const address = e.object?.startAddress ?? result?.start
+    const address = result?.start ?? e.object?.startAddress
+    const count = result?.count ?? 1
     return scope.some(loc => loc.instances.some(i => i.settings.some(s => {
       if (s.device_eui ? e.dev_eui !== s.device_eui : e.device !== s.device_name) return false
-      return address != null ? i.base_address === address :
+      return typeof address === 'number' ? i.base_address < address + count && address < i.base_address + s.register_count :
         e.object?.setting == null || s.setting_number === e.object.setting
     })))
   }).reverse()

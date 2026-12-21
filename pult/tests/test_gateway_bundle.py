@@ -94,11 +94,11 @@ class StationBundleTest(unittest.TestCase):
         cfg = json.loads((self.work / "polls.json").read_text())["devices"][eui]
         cab = Cabinet(cfg["device_id"], cfg)
         number, _, frames = cab.periodic_frames()[0]
-        self.assertEqual((number, frames[0][:2]), (16, bytes([4, 16])))
-        self.assertEqual(frames[0][7:12], bytes([0, 1, 1, 3, 8]))
+        self.assertEqual((number, frames[0][0], frames[0][5]), (16, 6, 16))
+        self.assertEqual(frames[0][11:16], bytes([0, 1, 1, 3, 8]))
         parts = cab.periodic_frames(max_chunk=4)[0][2]
         self.assertEqual(len(parts), 3)
-        self.assertTrue(all(f[7:9] == bytes([0, 1]) for f in parts))
+        self.assertTrue(all(f[11:13] == bytes([0, 1]) and f[1:5] == parts[0][1:5] for f in parts))
         self.assertEqual(cab.registers, {256: 2350, 257: 1, 258: 20464, 259: 0})
         cab.tick()
         self.assertEqual((cab.registers[257], cab.registers[259]), (1, 0))

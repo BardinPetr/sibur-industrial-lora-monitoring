@@ -16,7 +16,7 @@ import live
 
 
 class DiagnosticTests(unittest.TestCase):
-    def test_bad_length_error_reaches_live_buffer_with_uplink_id(self):
+    def test_partial_reply_reaches_live_buffer_with_uplink_id(self):
         eui = "0011223344556601"
         message = SimpleNamespace(
             topic=f"application/demo/device/{eui}/event/up",
@@ -27,11 +27,11 @@ class DiagnosticTests(unittest.TestCase):
             }).encode()
         )
         diagnostic = {}
-        with tempfile.TemporaryDirectory() as output, self.assertLogs("service.core", level="ERROR"):
+        with tempfile.TemporaryDirectory() as output:
             transformer = Transformer(FixtureTemplates(), JsonSink(output))
             status, path = transformer.handle(message.topic, message.payload, diagnostic=diagnostic)
-        self.assertEqual(status, "rejected")
-        self.assertIsNone(path)
+        self.assertEqual(status, "decoded")
+        self.assertIsNotNone(path)
         client = Mock()
         _diagnose(client, None, message, status, diagnostic)
         client.publish.assert_not_called()
@@ -41,5 +41,5 @@ class DiagnosticTests(unittest.TestCase):
             result = live.drain()[0]["result"]
         self.assertEqual(result["event_id"], "test-cc01")
         self.assertEqual(result["words"], [2350])
-        self.assertIn("missing", result["error"])
-        self.assertNotIn("data", result)
+        self.assertNotIn("error", result)
+        self.assertEqual(result["data"], {"temperature_c": 23.5})

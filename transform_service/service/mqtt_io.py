@@ -108,12 +108,8 @@ def consume(transformer):
                 output = "console"
             log.info("%s topic=%s output=%s", result, message.topic, output)
             pipeline_stats.incr("received")
-            if result == "decoded":
-                pipeline_stats.incr("decoded")
-            elif result == "pending":
-                pipeline_stats.incr("pending")
-            elif result == "duplicate":
-                pipeline_stats.incr("duplicate")
+            if result in ("decoded", "pending", "duplicate", "ignored"):
+                pipeline_stats.incr(result)
             else:
                 pipeline_stats.incr("rejected")
                 pipeline_stats.error(message.topic, diagnostic.get("error", result))
