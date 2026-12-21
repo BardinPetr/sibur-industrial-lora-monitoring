@@ -122,29 +122,91 @@ class ReviewTests(unittest.TestCase):
                          selected=[r["name"] for r in preview["rows"]]))
             info = next(r for r in simulator_map.rooms() if r["id"] == room)
             self.assertEqual((info["blocks"], info["points"]), (20, 138))
-            radios = {"0011223344556601": "si23-demo-a", "0011223344556602": "si23-demo-b"}
+            self.assertEqual(info["radios"], simulator_map.room_radios(room, None))
+            radios = simulator_map.LEGACY_RADIOS
             code, plan = simulator_map.bind_room(room, radios)
             self.assertEqual(code, info["code"])
             self.assertEqual(simulator_map.bind_room(room, radios), (code, plan))
-            devices = [dict(dev_eui=eui, device_id=radios[eui], settings=plan[eui]) for eui in radios]
+            devices = [dict(dev_eui=eui, device_id=radios[eui], settings=plan[eui]) for eui in radios if plan[eui]]
             config = room_polls(devices)["devices"]
+            self.assertEqual(len(config), 1)
             repo = PostgresTemplates(DSN)
             self.addCleanup(repo.engine.dispose)
             points = 0
             for eui, device in config.items():
-                self.assertEqual(len(device["settings"]), 10)
+                self.assertEqual(len(device["settings"]), 20)
                 for poll in device["settings"]:
                     route = repo.resolve_setting(radios[eui], eui, poll["setting"], "now")
                     self.assertEqual((route.start, route.count), (poll["start_address"], poll["count"]))
                     points += len(route.parameters)
             self.assertEqual(points, 138)
             with psycopg.connect(DSN) as conn:
-                instance = conn.execute("SELECT instance_id FROM telemetry.device_setting "
-                                        "WHERE map_sha256='simulator' LIMIT 1").fetchone()[0]
+                # Reproduce a previously distributed room and verify that
+                # re-issuing the kit leaves both radios and poll numbers intact.
+                other = next(key for key in radios if key != eui)
+                instance = conn.execute(
+                    "UPDATE telemetry.device_setting SET device_eui=%s, device_name=%s "
+                    "WHERE map_sha256='simulator' AND device_eui=%s AND setting_number=%s "
+                    "RETURNING instance_id",
+                    (other, radios[other], eui, plan[eui][0]["setting"])).fetchone()[0]
+            self.assertEqual(next(r for r in simulator_map.rooms() if r["id"] == room)["radios"], radios)
+            plan[other].append(plan[eui].pop(0))
+            self.assertEqual(simulator_map.bind_room(room, radios), (code, plan))
             st.bind_device(DSN, "0101010101010101", "other", 0, instance)
             with self.assertRaises(HTTPException) as error:
                 simulator_map.bind_room(room, radios)
             self.assertEqual(error.exception.status_code, 409)
+
+    def test_room_binding_uses_register_not_poll_number(self):
+        import psycopg
+        from service.templates import PostgresTemplates, TemplateUnavailable
+        with patch.object(rooms.db, "DATABASE_URL", DSN):
+            room = None
+            for kind in ("enterprise", "plant", "workshop", "room"):
+                room = st.create_location(DSN, room, uuid4().hex[:8], kind, kind)["id"]
+            draft = review.Draft(room_id=room, groups=[series()])
+            review.apply(review.Selection(**draft.model_dump(), token=review.preview(draft)["token"],
+                                          selected=["CC01", "CC02"]))
+        with psycopg.connect(DSN) as conn:
+            blocks = st.active_blocks(conn, [room])[room]
+        a, b = [v["id"] for v in sorted(blocks, key=lambda x: x["base_address"])]
+        eui = uuid4().hex[:16]
+        def bind(counts, radio=eui):
+            st.bind_room_device(DSN, room, radio, "Вега", counts, "high_first")
+
+        with self.assertRaises(st.StructureError):
+            bind({a: 2})
+        with self.assertRaises(st.StructureError):
+            bind({a: 2, b: 1})
+        with psycopg.connect(DSN) as conn:
+            self.assertFalse(conn.execute("SELECT id FROM telemetry.device_setting WHERE device_eui=%s",
+                                          (eui,)).fetchall())
+        bind({a: 2, b: 2})
+        bind({a: 2, b: 2})
+        with self.assertRaises(st.StructureError):
+            bind({a: 2, b: 2}, uuid4().hex[:16])
+        with self.assertRaises(st.StructureError):
+            st.bind_device(DSN, eui, "Вега", 2, a)
+        repo = PostgresTemplates(DSN)
+        self.addCleanup(repo.engine.dispose)
+        for number in (0, 1, 237):
+            for start, instance in ((256, a), (272, b)):
+                route = repo.resolve_setting("Вега", eui, number, "now", start)
+                self.assertEqual((route.start, route.count, route.parameters[0].instance_id), (start, 2, instance))
+        for start in (None, 0, 257, 288):
+            with self.assertRaises(TemplateUnavailable):
+                repo.resolve_setting("Вега", eui, 0, "now", start)
+        with psycopg.connect(DSN) as conn:
+            ids = [r[0] for r in conn.execute(
+                "SELECT id FROM telemetry.device_setting WHERE device_eui=%s AND valid_to IS NULL", (eui,))]
+            before = conn.execute("SELECT now()::text").fetchone()[0]
+        self.assertEqual(len(ids), 2)
+        with self.assertRaises(st.StructureError):
+            st.unbind_room_device(DSN, room, ids[:1])
+        st.unbind_room_device(DSN, room, ids)
+        self.assertEqual(repo.resolve_setting("Вега", eui, 0, before, 272).start, 272)
+        with self.assertRaises(TemplateUnavailable):
+            repo.resolve_setting("Вега", eui, 0, "now", 272)
 
     def test_diff_cutover_noop_and_stale_selection(self):
         with patch.object(rooms.db, "DATABASE_URL", DSN):

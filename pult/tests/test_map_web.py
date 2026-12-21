@@ -162,6 +162,19 @@ class MapWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("yaml", response.json())
         self.provider_post.assert_called_once()
 
+    async def test_provider_errors_explain_what_to_check_without_exposing_secrets(self):
+        for status, hint in ((401, "LLM_API_KEY"), (403, "права"), (404, "LLM_MODEL"), (429, "квоту")):
+            with self.subTest(status=status):
+                self.provider_post.return_value = httpx.Response(
+                    status, request=httpx.Request("POST", URL), text="private provider response")
+                response = await self.upload()
+                self.check_error(response, 502)
+                self.assertIn(f"HTTP {status}", response.text)
+                self.assertIn(hint, response.text)
+                self.assertNotIn("private", response.text)
+                self.assertNotIn("test-placeholder", response.text)
+        self.assertEqual(self.provider_post.call_count, 4)
+
     async def test_configured_call_limit_rejects_second_recognition(self):
         self.set_reply(recognized_groups())
         with patch.object(map_documents, "_remaining", 1):

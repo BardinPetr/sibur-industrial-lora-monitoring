@@ -98,9 +98,12 @@ export default function Data({focusId, navigate}: Props) {
     const result = results(e)
     if (issuesOnly && !failed(e, result)) return false
     if (!filter) return true
-    return scope.some(loc => result?.asset ? result.asset === loc.code :
-      loc.instances.some(i => i.settings.some(s => (s.device_eui ? e.dev_eui === s.device_eui :
-        e.device === s.device_name) && (e.object?.setting == null || s.setting_number === e.object.setting))))
+    const address = e.object?.startAddress ?? result?.start
+    return scope.some(loc => loc.instances.some(i => i.settings.some(s => {
+      if (s.device_eui ? e.dev_eui !== s.device_eui : e.device !== s.device_name) return false
+      return address != null ? i.base_address === address :
+        e.object?.setting == null || s.setting_number === e.object.setting
+    })))
   }).reverse()
   const showPoints = points && !!filter && locations.has(filter)
   const current = list.find(e => e.seq === selected) ?? list[0]
@@ -127,6 +130,10 @@ export default function Data({focusId, navigate}: Props) {
         <button aria-pressed={points} onClick={() => setPoints(true)}>Точки объекта</button>
         <button aria-pressed={!points} onClick={() => setPoints(false)}>Пакеты и преобразования</button>
       </div>}
+      {showPoints && <button className="btn secondary" onClick={() => {
+        setPoints(false)
+        requestAnimationFrame(() => document.getElementById('measurement-search')?.focus())
+      }}>Измерения в БД</button>}
       {!showPoints && <label><input type="checkbox" checked={issuesOnly} onChange={e => setIssuesOnly(e.target.checked)} /> Только ошибки событий</label>}
       <span className={'badge ' + (live ? 'ok' : 'bad')}>{live ? 'Поток подключён' : 'Переподключение…'}</span>
       {!showPoints && selected && <button className="btn secondary" onClick={() => setSelected(undefined)}>К последнему пакету</button>}
@@ -141,7 +148,8 @@ export default function Data({focusId, navigate}: Props) {
             const result = results(e)
             return <button className="packet-row" key={e.seq} aria-pressed={e === current} onClick={() => setSelected(e.seq)}>
               <span className="mono">{e.time}</span>
-              <span>{e.text}{e.object?.setting != null && ' · опрос ' + String(e.object.setting)}</span>
+              <span>{e.text}{e.object?.startAddress != null && ' · регистр ' + String(e.object.startAddress)}
+                {e.object?.setting != null && ' · опрос ' + String(e.object.setting)}</span>
               <strong className={failed(e, result) ? 'packet-error' : result?.status === 'decoded' ? 'status-active' : 'status-wait'}>
                 {result ? statuses[result.status] : e.type === 'up' ? 'Нет ответа' : e.type}
               </strong>
@@ -154,7 +162,7 @@ export default function Data({focusId, navigate}: Props) {
     </div>
     <section className="card">
       <div className="form"><h2>Измерения в БД</h2>
-        <input aria-label="Поиск по измерениям" placeholder="Тег, ключ, параметр, адрес" value={query} onChange={e => setQuery(e.target.value)} />
+        <input id="measurement-search" aria-label="Поиск по измерениям" placeholder="Тег, ключ, параметр, адрес" value={query} onChange={e => setQuery(e.target.value)} />
       </div>
       <p className="hint">До 150 последних строк из буфера потока. Нажмите на объект для перехода к настройкам.</p>
       <div className="scroll"><table>

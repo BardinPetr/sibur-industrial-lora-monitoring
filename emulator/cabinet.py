@@ -70,8 +70,14 @@ class Cabinet:
 
     def periodic_frames(self, max_chunk=39):
         """[(номер настройки, poll_id, [кадры Вега])] — один полный цикл опроса."""
-        return [(s.get("setting", i), s["poll_id"], build_frames(s.get("setting", i), self.poll_data(i), max_chunk))
-                for i, s in enumerate(self.settings)]
+        result = []
+        for i, poll in enumerate(self.settings):
+            number = poll.get("setting", i)
+            words = self.poll_data(i)
+            response = bytes((self.slave, 3, len(words))) + words
+            frames = build_frames(number, response, max_chunk, start_address=poll["start_address"])
+            result.append((number, poll["poll_id"], frames))
+        return result
 
     def handle_modbus(self, frame):
         """Ответ RTU или None (чужой адрес ведомого / битый CRC — настоящий ведомый промолчит)."""

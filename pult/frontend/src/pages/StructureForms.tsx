@@ -4,7 +4,7 @@ import { checkAddress, childrenOf, levels, occupied, pathTo, rooms } from '../st
 import { Field, hex, integer, Modal } from './CatalogShared'
 
 export type Editor =
-  | { kind: 'root' | 'create' | 'rename' | 'copy' | 'series' }
+  | { kind: 'root' | 'create' | 'rename' | 'copy' | 'series' | 'roomDevice' }
   | { kind: 'assign'; instance?: StructureInstance }
   | { kind: 'bind'; instance: StructureInstance; setting?: StructureSetting }
 
@@ -28,6 +28,7 @@ export function StructureForm({ editor, node, index, room, templates, close, don
     root: 'Новое предприятие', create: node ? 'Добавить ' + levels[childrenOf[node.type][0]]?.toLowerCase() : 'Добавить объект',
     rename: node?.type === 'room' ? 'Переименовать помещение' : node?.type === 'cabinet' ? 'Переименовать шкаф' : 'Свойства объекта',
     copy: 'Копировать помещение', series: 'Добавить серию шкафов',
+    roomDevice: 'Привязать СИ-23 к помещению',
     assign: editor.kind === 'assign' && editor.instance ? 'Изменить шаблон или адрес' : 'Назначить шаблон',
     bind: editor.kind === 'bind' && editor.setting ? 'Изменить опрос' : 'Добавить опрос',
   }
@@ -51,6 +52,7 @@ export function StructureForm({ editor, node, index, room, templates, close, don
       {node && editor.kind !== 'root' && <p className="ent-path">{pathTo(node, index).map(p => p.name).join(' / ')}</p>}
       {error && <div role="alert" className="msg err">{error}</div>}
       {editor.kind === 'series' && node ? <Series {...props} node={node} /> :
+        editor.kind === 'roomDevice' && node ? <RoomDevice {...props} node={node} /> :
         editor.kind === 'assign' && node ? <>
           {node.type === 'room' && <p className="hint">Общие датчики помещения</p>}
           <Assignment {...props} node={node} previous={editor.instance} />
@@ -59,6 +61,46 @@ export function StructureForm({ editor, node, index, room, templates, close, don
         <Location {...props} node={editor.kind === 'root' ? undefined : node} kind={editor.kind} />}
     </fieldset>
   </Modal>
+}
+
+function RoomDevice({ node, templates, save }: Props & { node: StructureNode }) {
+  const rows = [node, ...node.children].flatMap(n => n.instances.map(i => ({
+    label: n === node ? 'Общие датчики' : n.code, instance: i, width: templates.get(i.template_id)?.words ?? 0,
+  }))).sort((a, b) => a.instance.base_address - b.instance.base_address)
+  const previous = rows.flatMap(r => r.instance.settings)[0]
+  const [devices, setDevices] = useState<Device[]>()
+  const [error, setError] = useState('')
+  const [eui, setEui] = useState(previous?.device_eui ?? '')
+  const [order, setOrder] = useState(previous?.word_order ?? 'high_first')
+  const [counts, setCounts] = useState<Record<number, number>>(() => Object.fromEntries(
+    rows.map(({instance: i, width}) => [i.id, i.settings[0]?.register_count ?? width])))
+  useEffect(() => { api.devices().then(setDevices).catch(e => setError(e.message)) }, [])
+  if (error) return <div className="msg err">{error}</div>
+  if (!devices) return <p>Загружаем устройства…</p>
+  if (!devices.length) return <p>Сначала зарегистрируйте СИ-23 в разделе «Устройства».</p>
+  return <>
+    <Field label="Устройство СИ-23">
+      <select value={eui} disabled={!!previous} onChange={e => setEui(e.target.value)}>
+        <option value="">Выберите устройство</option>
+        {devices.map(d => <option key={d.dev_eui} value={d.dev_eui}>{d.name} · {d.dev_eui}</option>)}
+      </select>
+    </Field>
+    <p className="hint">Сверьте начальный регистр и число регистров каждого запроса с конфигуратором СИ-23. Пульт использует адрес из пакета Modbus RTU. Настройки устройства останутся прежними.</p>
+    <div className="ent-scroll"><table>
+      <thead><tr><th>Объект</th><th>Начальный регистр</th><th>Регистров</th></tr></thead>
+      <tbody>{rows.map(({label, instance: i, width}) => <tr key={i.id}>
+        <td>{label}</td><td>{i.base_address} · {hex(i.base_address)}</td>
+        <td><input aria-label={`Регистров · ${label} · ${i.base_address}`} type="number" min={width} max={125}
+          value={counts[i.id] || ''} disabled={!!i.settings.length}
+          onChange={e => setCounts({...counts, [i.id]: Number(e.target.value)})} /></td>
+      </tr>)}</tbody>
+    </table></div>
+    <Field label="Порядок слов uint32"><select value={order} disabled={!!previous} onChange={e => setOrder(e.target.value)}>
+      <option value="high_first">Старшее первым</option><option value="low_first">Младшее первым</option>
+    </select></Field>
+    <button className="btn" disabled={!devices.some(d => d.dev_eui === eui)}
+      onClick={() => save(() => api.bindRoom(node.id, eui, counts, order))}>Привязать карту</button>
+  </>
 }
 
 function Location({ index, node, save, kind }: Props & { kind: string }) {
@@ -213,7 +255,7 @@ function Assignment({ node, room, templates, previous, save }: TargetProps & { p
       </div>}
     {previous && <div className="hint">Будет заменён блок «{previous.template_name}» с базы {hex(previous.base_address)}.
       {settings.length > 0 && ' На новую раскладку сразу перейдут опросы ' +
-        settings.map(s => s.device_name + ' №' + s.setting_number).join(', ') + '.'} История сохранится.</div>}
+        settings.map(s => s.device_name + (s.setting_number === null ? '' : ' №' + s.setting_number)).join(', ') + '.'} История сохранится.</div>}
     <button className="btn" disabled={!template || !!error || (previous?.template_id === id && previous.base_address === start)}
       onClick={apply}>{previous ? 'Сохранить назначение' : 'Назначить шаблон'}</button>
   </>
@@ -227,7 +269,7 @@ function Binding({ node, room, templates, instance, setting, index, save }: Targ
   const [choice, setChoice] = useState(setting ? 'manual' : '')
   const [manualEui, setEui] = useState(setting?.device_eui ?? '')
   const [manualName, setName] = useState(setting?.device_name ?? '')
-  const [number, setNumber] = useState(setting?.setting_number.toString() ?? '')
+  const [number, setNumber] = useState(setting?.setting_number?.toString() ?? '')
   const [order, setOrder] = useState(setting?.word_order ?? 'high_first')
   const template = templates.get(instance.template_id)
   const width = template?.words ?? 0

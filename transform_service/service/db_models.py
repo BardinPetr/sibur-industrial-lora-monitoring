@@ -183,7 +183,7 @@ class DeviceSetting(Base):
     id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
     device_eui: Mapped[str | None] = mapped_column(Text)
     device_name: Mapped[str] = mapped_column(Text, nullable=False)
-    setting_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    setting_number: Mapped[int | None] = mapped_column(Integer)
     poll_id: Mapped[str] = mapped_column(Text, nullable=False)
     block_code: Mapped[str] = mapped_column(Text, nullable=False)
     instance_id: Mapped[int] = mapped_column(ForeignKey(f"{SCHEMA}.instance.id"), nullable=False)

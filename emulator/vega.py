@@ -1,31 +1,23 @@
-"""Кадр СИ-23-485 (Вега) в режимах «Прозрачный радиоканал» / «Произвольный» и формирование фрагментов.
-
-Формат полезной нагрузки LoRaWAN (FRMPayload после расшифровки AppSKey):
-
-    байт 0     uint8   причина передачи: 13 = данные от внешнего устройства
-    байт 1     uint8   порядковый номер настройки в конфигураторе (с 0; в прозрачном режиме всегда 0)
-    байты 2-3  uint16  общий размер данных, полученных через интерфейс
-    байт 4     uint8   размер данных в текущем пакете
-    байт 5     uint8   порядковый номер пакета (с 0), если данные не влезли в один
-    байт 6     uint8   общее количество пакетов
-    байты 7-   данные (1..39 байт)
-
-ДОПУЩЕНИЕ: uint16 размера — little-endian (так у Вега во всех многобайтовых полях пакетов).
-Проверить на первом реальном кадре: при BE у кадра с одним пакетом total_size != chunk_size.
+"""ВЕГА СИ-23, протокол 2.1, с. 30–31. Периодический Modbus RTU (04)
+передаёт адрес регистра в каждом фрагменте. Прозрачный канал (13) — без адреса.
 """
 import struct
 
 REASON_EXTERNAL_DATA = 13
+REASON_MODBUS = 4
 HEADER = struct.Struct("<BBHBBB")
 MAX_CHUNK = 39
 
 
-def build_frames(setting: int, data: bytes, max_chunk: int = MAX_CHUNK) -> list:
+def build_frames(setting: int, data: bytes, max_chunk: int = MAX_CHUNK, *, start_address=None) -> list:
     """Разделить данные опроса на кадры ВЕГА."""
     if not 1 <= max_chunk <= MAX_CHUNK:
         raise ValueError(f"max_chunk 1..{MAX_CHUNK}")
+    address = b"" if start_address is None else struct.pack("<H", start_address)
+    reason = REASON_MODBUS if address else REASON_EXTERNAL_DATA
+    max_chunk = min(max_chunk, MAX_CHUNK - len(address))
     chunks = [data[i:i + max_chunk] for i in range(0, len(data), max_chunk)] or [b""]
-    return [HEADER.pack(REASON_EXTERNAL_DATA, setting, len(data), len(c), i, len(chunks)) + c
+    return [HEADER.pack(reason, setting, len(data), len(c), i, len(chunks)) + address + c
             for i, c in enumerate(chunks)]
 
 

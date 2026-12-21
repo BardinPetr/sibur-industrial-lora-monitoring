@@ -12,7 +12,7 @@ export type Gateway = { gateway_id: string; name: string; last_seen: string | nu
 export type KitOptions = {
   host: string; port: number; local: boolean; enabled: boolean; version: string
   architectures: Record<string, string>
-  rooms: { id: number; code: string; path: string; blocks: number; points: number }[]
+  rooms: { id: number; code: string; path: string; blocks: number; points: number; radios: Record<string, string> }[]
 }
 
 export type Device = {
@@ -102,7 +102,7 @@ export type StructureSetting = {
   id: number
   device_eui: string | null
   device_name: string
-  setting_number: number
+  setting_number: number | null
   register_count: number
   word_order?: string
   poll_id: string
@@ -195,7 +195,7 @@ export const post = (url: string, body: unknown) =>
 export const api = {
   health: () => req<Health>('/api/health'),
   gateways: () => req<Gateway[]>('/api/gateways'),
-  kitOptions: () => req<KitOptions>('/api/gateways/kit-options'),
+  kitOptions: (simulator = false) => req<KitOptions>(`/api/gateways/kit-options?simulator=${simulator}`),
   downloadKit: async (id: string, arch: string, simulator: boolean, roomId?: number) => {
     const r = await fetch(`/api/gateways/${id}/kit`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gateway-Download': '1' },
@@ -255,6 +255,10 @@ export const api = {
     req<Mutation & { instance_id: number }>('/api/assignments', post('/api/assignments', { location_id, template_id, base_address })),
   unassignTemplate: (instance_id: number) =>
     req<Mutation>(`/api/assignments/${instance_id}`, { method: 'DELETE' }),
+  bindRoom: (id: number, device_eui: string, counts: Record<number, number>, word_order: string) =>
+    req<Mutation>(`/api/rooms/${id}/bind`, post('', { device_eui, counts, word_order })),
+  unbindRoom: (id: number, ids: number[]) =>
+    req<Mutation>(`/api/rooms/${id}/unbind`, post('', ids)),
   bindSetting: (device_eui: string, device_name: string, setting_number: number, instance_id: number, word_order = 'high_first', register_count?: number, expected_setting_id?: number | null) =>
     req<Mutation>('/api/bindings', post('/api/bindings', { device_eui, device_name, setting_number, instance_id, word_order, register_count, expected_setting_id })),
   unbindSetting: (dev_eui: string, setting_number: number) =>

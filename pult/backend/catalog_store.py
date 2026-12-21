@@ -211,7 +211,7 @@ def switch_instances(conn, replacements, base_addresses=None):
              register_count,word_order,map_name,map_sha256,valid_from)
         SELECT d.device_eui,d.device_name,d.setting_number,d.poll_id,d.block_code,m.new_id,
                d.register_count,d.word_order,d.map_name,
-               CASE WHEN d.map_sha256='fixture' THEN 'fixture' ELSE 'manual' END,%s
+               CASE WHEN d.map_sha256 IN ('fixture','simulator','room') THEN d.map_sha256 ELSE 'manual' END,%s
           FROM closed d
           JOIN unnest(%s::integer[], %s::integer[]) m(old_id,new_id) ON m.old_id=d.instance_id
         """, (at, list(new_ids), at, list(new_ids), list(new_ids.values()))

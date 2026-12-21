@@ -5,61 +5,49 @@ const labels: Record<string, string> = {
   armv7: 'ARMv7', armv6: 'ARMv6', arm64: 'ARM 64', amd64: 'Intel / AMD 64',
 }
 
-export default function StationKit({ id, close }: { id: string; close: () => void }) {
+export default function StationKit({ id, sim, close }: { id: string; sim: boolean; close: () => void }) {
   const [config, setConfig] = useState<KitOptions>()
-  const [arch, setArch] = useState('')
-  const [sim, setSim] = useState(false)
+  const [arch, setArch] = useState(sim ? 'amd64' : '')
   const [file, setFile] = useState('')
   const [room, setRoom] = useState<string | null>(null)
   const [target, setTarget] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
-    api.kitOptions().then(c => {
-      setConfig(c)
-      setSim(c.local)
-      setTarget(c.rooms.length ? '' : 'demo')
-      setArch(c.local ? 'amd64' : '')
-    }).catch(e => setError(e.message))
-  }, [])
-  function select(target: boolean) {
-    setSim(target)
-    setArch(target ? 'amd64' : '')
-    setError(''); setFile('')
-  }
+    api.kitOptions(sim).then(setConfig).catch(e => setError(e.message))
+  }, [sim])
   async function download() {
     setBusy(true); setFile(''); setError('')
     try {
-      const kit = await api.downloadKit(id, arch, sim, sim && target !== 'demo' ? Number(target) : undefined)
+      const kit = await api.downloadKit(id, arch, sim, sim ? Number(target) : undefined)
       setRoom(kit.room)
       setFile(kit.file)
     } catch (e: any) {
       setError(e.message)
     } finally { setBusy(false) }
   }
-  return <section className="card station-kit" aria-label="Архив базовой станции">
+  const selected = config?.rooms.find(r => String(r.id) === target)
+  const title = sim ? 'Локальный симулятор' : 'Архив БС'
+  return <section className="card station-kit" aria-label={title}>
     <div className="kit-head">
-      <h2>Архив БС <span className="mono">{id}</span></h2>
+      <h2>{title} <span className="mono">{id}</span></h2>
       <button className="btn kit-open" onClick={close} disabled={busy}>Закрыть</button>
     </div>
     {config && <>
       <div className="kit-meta">Gateway Bridge {config.version} · MQTT с сертификатом · <b className="mono">{config.host}:{config.port}</b></div>
-      {config.local && <div className="kit-modes">
-        <label><input type="radio" name="mode" checked={!sim} onChange={() => select(false)} disabled={busy} /> Базовая станция</label>
-        <label><input type="radio" name="mode" checked={sim} onChange={() => select(true)} disabled={busy} /> Локальный симулятор</label>
-      </div>}
       {sim ? <>
-        {config.rooms.length > 0 && <div className="field">
-          <label htmlFor="kit-room">Карта для симулятора</label>
+        {config.rooms.length === 0 ? <p className="warn">Нет помещений с картой. Откройте «Предприятие», создайте или импортируйте карту помещения и подтвердите перенос. Затем снова откройте «Локальный симулятор».</p> : <div className="field">
+          <label htmlFor="kit-room">Карта помещения для тестового СИ-23</label>
           <select id="kit-room" value={target} disabled={busy}
             onChange={e => { setTarget(e.target.value); setFile(''); setError('') }}>
             <option value="">Выберите помещение</option>
-            {config.rooms.map(r => <option key={r.id} value={r.id}>{r.path} · {r.blocks} опросов · {r.points} точек</option>)}
-            <option value="demo">Отдельная тестовая карта</option>
+            {config.rooms.map(r => <option key={r.id} value={r.id}>{r.path} · Опросы {r.blocks} · Точки {r.points}</option>)}
           </select>
         </div>}
-        {target === 'demo' ? <p>Пульт подготовит отдельную тестовую карту со своими тегами.</p>
-          : target && <p>Пульт привяжет тестовые СИ-23 к выбранной карте. После запуска показания пойдут под тегами этого помещения в подключённые системы.</p>}
+        {selected && <>
+          <p>Тестовые СИ-23 · {Object.entries(selected.radios).map(([eui, name]) => name + ' (' + eui + ')').join(', ')}</p>
+          <p>Пульт зарегистрирует недостающие устройства и привяжет к ним опросы помещения. После запуска тестовые значения поступят всем включённым получателям под тегами помещения.</p>
+        </>}
       </>
         : <>
           {config.local && <div className="warn">MQTT доступен только на этом компьютере. Для удалённой БС укажите адрес сервера в сети БС в MQTT_TLS_BIND и MQTT_SERVER_NAME до выпуска архива.</div>}
@@ -76,7 +64,7 @@ export default function StationKit({ id, close }: { id: string; close: () => voi
           </select>
         </div>
         <button className="btn" onClick={download} disabled={!arch || (sim && !target) || busy || !config.enabled}>
-          {busy ? 'Выпускаем сертификат…' : 'Скачать архив'}
+          {busy ? 'Выпускаем сертификат…' : sim ? 'Привязать опросы и скачать архив' : 'Скачать архив'}
         </button>
       </div>
       {!config.enabled && <div className="warn">Для скачивания нужен локальный пульт с WEB_BIND=127.0.0.1.</div>}

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from service.core import (
-    JsonSink, TOPIC_PREFIX, Transformer, decode_chirpstack, modbus_crc16, parse_vega_fragment,
+    ChirpStackFragments, JsonSink, TOPIC_PREFIX, Transformer, decode_chirpstack, modbus_crc16, parse_vega_fragment,
     run_starlark, words_from_chunk, Rejected,
 )
 from service.fixtures import LAYOUTS, MESSAGES, ROUTES
@@ -245,8 +245,26 @@ class ServiceTests(unittest.TestCase):
             },
         }
         parsed = parse_vega_fragment(event, event["object"])
-        self.assertEqual(parsed, (4, 2, 9, 1, 0, bytes.fromhex("010306095611a80000")))
+        self.assertEqual(parsed, (4, 2, 9, 1, 0, 272, bytes.fromhex("010306095611a80000")))
         self.assertEqual(words_from_chunk(parsed[-1]), [0x0956, 0x11A8, 0])
+        with self.assertRaisesRegex(Rejected, "startAddress"):
+            parse_vega_fragment(event, {**event["object"], "startAddress": 256})
+
+    def test_modbus_fragments_must_agree_on_start_address_including_zero(self):
+        topic = "application/app/device/0011223344556601/event/up"
+        def part(index, address):
+            return {
+                "deduplicationId": f"part-{index}", "time": "2026-12-03T11:51:53+00:00",
+                "deviceInfo": {"deviceName": "Вега", "devEui": "0011223344556601"},
+                "object": {"reason": 4, "setting": 7, "totalSize": 4, "chunkSize": 2,
+                           "packetIndex": index, "packetCount": 2, "chunk": "0001", "startAddress": address}}
+        parts = ChirpStackFragments()
+        self.assertIsNone(decode_chirpstack(topic, part(0, 0), parts))
+        with self.assertRaisesRegex(Rejected, "metadata"):
+            decode_chirpstack(topic, part(1, 256), parts)
+        self.assertIsNone(decode_chirpstack(topic, part(0, 0), parts))
+        event = decode_chirpstack(topic, part(1, 0), parts)
+        self.assertEqual((event["start_address"], event["words"]), (0, [1, 1]))
 
     def test_chirpstack_reason_6_uses_timestamped_modbus_header(self):
         samples = [
@@ -254,20 +272,20 @@ class ServiceTests(unittest.TestCase):
                 "BusqHGsAFwAXAAEAAAEDFAkKCP0JagjaAAAiShFLCOYdvgDy",
                 {"reason": 6, "setting": 235, "totalSize": 7210, "chunkSize": 107,
                  "packetIndex": 0, "packetCount": 23},
-                (6, 0, 23, 1, 0,
+                (6, 0, 23, 1, 0, 0,
                  bytes.fromhex("010314090a08fd096a08da0000224a114b08e61dbe00f2")),
             ),
             (
                 "BokoHGsCCQAJAAEQAQEDBgr7D7cAAA==",
                 {"reason": 6, "setting": 137, "totalSize": 7208, "chunkSize": 107,
                  "packetIndex": 2, "packetCount": 9},
-                (6, 2, 9, 1, 0, bytes.fromhex("0103060afb0fb70000")),
+                (6, 2, 9, 1, 0, 272, bytes.fromhex("0103060afb0fb70000")),
             ),
             (
                 "Bu8oHGsRCwALAAEgAgEDCAyHAAAPtQAI",
                 {"reason": 6, "setting": 239, "totalSize": 7208, "chunkSize": 107,
                  "packetIndex": 17, "packetCount": 11},
-                (6, 17, 11, 1, 0, bytes.fromhex("0103080c8700000fb50008")),
+                (6, 17, 11, 1, 0, 544, bytes.fromhex("0103080c8700000fb50008")),
             ),
         ]
         for encoded, old_metadata, expected in samples:
@@ -277,8 +295,8 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(parsed, expected)
                 corrected_metadata = {
                     "reason": expected[0], "setting": expected[1], "totalSize": expected[2],
-                    "chunkSize": len(expected[5]), "packetIndex": expected[4],
-                    "packetCount": expected[3], "chunk": expected[5].hex(),
+                    "chunkSize": len(expected[-1]), "packetIndex": expected[4],
+                    "packetCount": expected[3], "chunk": expected[-1].hex(), "startAddress": expected[5],
                 }
                 self.assertEqual(
                     parse_vega_fragment(

@@ -17,7 +17,7 @@ import grpc
 import psycopg
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from sibur_chirpstack import ChirpStackAPI, ChirpStackError
 from sibur_chirpstack import provision as prov
@@ -179,10 +179,12 @@ def gateways_add(body: GatewayIn):
 
 
 @app.get("/api/gateways/kit-options")
-def gateway_options():
-    from simulator_map import rooms
+def gateway_options(simulator: bool = False):
     options = gateway_download.options()
-    options["rooms"] = rooms() if options["local"] and options["enabled"] else []
+    options["rooms"] = []
+    if simulator and options["local"] and options["enabled"]:
+        from simulator_map import rooms
+        options["rooms"] = rooms()
     return options
 
 
@@ -419,6 +421,26 @@ class BindIn(BaseModel):
     word_order: str = "high_first"
     register_count: int | None = None
     expected_setting_id: int | None = None
+
+
+class RoomBinding(BaseModel):
+    device_eui: str
+    counts: dict[int, StrictInt]
+    word_order: str
+
+
+@app.post("/api/rooms/{room_id}/bind")
+def bind_room_device(room_id: int, body: RoomBinding):
+    eui = norm_hex(body.device_eui, 16, "DevEUI")
+    device = _find_device_by_eui(eui)
+    if device is None:
+        raise HTTPException(404, "Сначала зарегистрируйте СИ-23 в разделе «Устройства».")
+    return _st(st.bind_room_device, room_id, eui, device.name, body.counts, body.word_order)
+
+
+@app.post("/api/rooms/{room_id}/unbind")
+def unbind_room_device(room_id: int, expected_ids: list[StrictInt]):
+    return _st(st.unbind_room_device, room_id, expected_ids)
 
 
 @app.patch("/api/structure/{location_id}")

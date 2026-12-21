@@ -177,7 +177,14 @@ def recognize(text):
         return {"groups": groups, "model": provider.model, "cost": (response.get("usage") or {}).get("cost"),
                 "warnings": warnings[:20]}
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(502, f"Провайдер отклонил запрос (HTTP {exc.response.status_code})") from None
+        status = exc.response.status_code
+        hint = {
+            401: "Проверьте ключ LLM_API_KEY и срок его действия.",
+            403: "Проверьте права ключа на доступ к модели LLM_MODEL.",
+            404: "Проверьте полный адрес LLM_API_URL и доступность LLM_MODEL для вашего ключа.",
+            429: "Проверьте квоту провайдера и повторите запрос позже.",
+        }.get(status, "Проверьте настройки и состояние сервиса провайдера.")
+        raise HTTPException(502, f"Провайдер отклонил запрос (HTTP {status}). {hint}") from None
     except httpx.HTTPError:
         raise HTTPException(502, "Не удалось связаться с провайдером. Проверьте LLM_API_URL и сеть.") from None
     except (ValidationError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:

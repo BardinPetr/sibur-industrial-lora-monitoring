@@ -100,6 +100,9 @@ export default function Structure({ focusId, navigate }: Props) {
     window.requestAnimationFrame(() => detailsHeading.current?.focus())
   }
   const edit = (editor: Editor, target = node) => setForm({ editor, node: target })
+  const blocks = room ? [room, ...room.children].flatMap(n => n.instances) : []
+  const assigned = blocks.flatMap(i => i.settings)
+  const addressBindings = assigned.filter(s => s.setting_number === null)
   const deleteNode = (target: StructureNode) => remove(
     `Удалить «${target.name}»?`, () => api.delLocation(target.id), target.parent_id ?? 0,
   )
@@ -136,6 +139,11 @@ export default function Structure({ focusId, navigate }: Props) {
               </button>
               <button className="btn secondary" onClick={() => navigate('data', room.id)}>Все точки помещения</button>
               <button className="btn secondary" onClick={() => navigate('import', room.id)}>Импортировать карту</button>
+              {blocks.some(b => !b.settings.length) && assigned.length === addressBindings.length &&
+                <button className="btn" onClick={() => edit({kind: 'roomDevice'}, room)}>Привязать СИ-23</button>}
+              {!!addressBindings.length && editingRoom && <button className="btn danger" onClick={() => remove(
+                `Отвязать СИ-23 от помещения «${room.name}»? Карта и история измерений сохранятся.`,
+                () => api.unbindRoom(room.id, addressBindings.map(s => s.id)))}>Отвязать СИ-23</button>}
             </> : node.type !== 'cabinet' && <>
               <button className="btn secondary" onClick={() => edit({ kind: 'rename' })}>Свойства</button>
               <button className="btn" onClick={() => edit({ kind: 'create' })}>
@@ -326,21 +334,22 @@ function Details({ node, templates, navigate, edit, remove, headingRef, editing,
             () => api.unassignTemplate(i.id))}>Снять</button>
         </div>}
         {i.settings.map(s => <div key={s.id} className="ent-setting">
-          <b>{s.device_name} · Опрос №{s.setting_number}</b>
+          <b>{s.device_name} · {s.setting_number === null ? 'По адресу регистра' : 'Опрос №' + s.setting_number}</b>
           <small className="mono">{s.device_eui ?? 'По имени устройства'} · {s.poll_id}</small>
           <small>Регистров · {s.register_count} · {s.word_order === 'low_first' ? 'младшее' : 'старшее'} слово первым</small>
-          {editing && s.device_eui && <div className="ent-row">
+          {editing && s.device_eui && s.setting_number !== null && <div className="ent-row">
             <button className="ent-link" onClick={() => edit({ kind: 'bind', instance: i, setting: s })}>Изменить опрос</button>
             <button className="ent-link ent-error" onClick={() => remove(
               `Отвязать опрос №${s.setting_number} устройства «${s.device_name}» от «${node.name}»?`,
-              () => api.unbindSetting(s.device_eui!, s.setting_number))}>Отвязать</button>
+              () => api.unbindSetting(s.device_eui!, s.setting_number!))}>Отвязать</button>
           </div>}
           {editing && !s.device_eui &&
             <small>Чтобы настроить этот опрос по DevEUI, добавьте его с тем же именем устройства и номером.</small>}
         </div>)}
         <div className="ent-row">
           {!i.settings.length && <small>Без привязки к устройству</small>}
-          {editing && <button className="ent-link" onClick={() => edit({ kind: 'bind', instance: i })}>+ Добавить опрос</button>}
+          {editing && !i.settings.some(s => s.setting_number === null) &&
+            <button className="ent-link" onClick={() => edit({ kind: 'bind', instance: i })}>+ Добавить опрос</button>}
         </div>
         <div className="ent-scroll"><table>
           <thead><tr><th>Точка</th><th>Адрес</th><th>Значение</th></tr></thead>

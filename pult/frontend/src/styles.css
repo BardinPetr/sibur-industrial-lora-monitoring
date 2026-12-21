@@ -89,14 +89,11 @@ tr:hover > td { background:#f6fafb }
 .muted { color: #778; }
 
 /* Gateway provisioning */
-.kit-head, .kit-modes { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.kit-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .kit-head { justify-content: space-between; }
 .kit-head h2 { margin: 0; color: #17314b; font-size: 17px; }
 .station-kit { border-color: #9dc3ed; font-size: 14px; line-height: 1.5; }
 .kit-meta { color: #46596f; margin: 6px 0 14px; }
-.kit-modes { border-top: 1px solid #e1e6ea; padding-top: 12px; margin-bottom: 12px; }
-.kit-modes label { cursor: pointer; font-weight: 600; }
-.kit-modes input { accent-color: #1a73e8; }
 .btn.kit-open { background: white; color: #145ba4; border: 1px solid #adcaed; padding: 5px 10px; white-space: nowrap; }
 .btn.kit-open:hover { background: #edf5ff; }
 .station-kit .hint { color: #536578; }

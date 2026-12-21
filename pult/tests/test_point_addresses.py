@@ -38,10 +38,14 @@ class AddressTests(unittest.TestCase):
             self.assertIsNone(conn.execute("SELECT to_regnamespace('telemetry')").fetchone()[0])
             schema = Path(__file__).parents[2] / "transform_service/service/schema.sql"
             conn.execute(schema.read_text())
+            conn.execute("ALTER TABLE telemetry.device_setting ALTER COLUMN setting_number SET NOT NULL")
             conn.execute("DROP INDEX telemetry.location_sibling_code")
             conn.execute("ALTER TABLE telemetry.location ADD CONSTRAINT location_code_key UNIQUE(code)")
         st.ensure_location_index(DSN)
         st.ensure_location_index(DSN)
+        with psycopg.connect(DSN) as conn:
+            self.assertFalse(conn.execute("""SELECT attnotnull FROM pg_attribute
+                WHERE attrelid='telemetry.device_setting'::regclass AND attname='setting_number'""").fetchone()[0])
 
         def add(parent, code, kind):
             return st.create_location(DSN, parent, code, code, kind)["id"]

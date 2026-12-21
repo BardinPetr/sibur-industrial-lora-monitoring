@@ -89,7 +89,7 @@ def consume(transformer):
     diagnostics_topic = os.getenv("PULT_DIAGNOSTICS_TOPIC")
 
     def on_message(client, userdata, message):
-        diagnostic = {} if diagnostics_topic else None
+        diagnostic = {}
         try:
             result, path = transformer.handle(
                 message.topic, message.payload, retained=message.retain, qos=message.qos,
@@ -116,7 +116,7 @@ def consume(transformer):
                 pipeline_stats.incr("duplicate")
             else:
                 pipeline_stats.incr("rejected")
-                pipeline_stats.error(message.topic, result)
+                pipeline_stats.error(message.topic, diagnostic.get("error", result))
             pipeline_stats.heartbeat("worker")
         except Exception as error:
             _diagnose(client, diagnostics_topic, message, "failed",

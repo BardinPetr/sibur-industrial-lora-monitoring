@@ -205,6 +205,14 @@ def parse_vega_fragment(value, obj):
         raw_body = None
 
     reason = fields["reason"]
+    address = fields.get("startAddress")
+    if reason in (4, 6) and "startAddress" in obj:
+        reported = integer_number(obj["startAddress"])
+        if reported is None or not 0 <= reported <= 65535:
+            raise Rejected("Invalid object.startAddress")
+        if encoded is not None and address != reported:
+            raise Rejected("object.startAddress does not match the Vega frame")
+        address = reported
     setting = fields["setting"]
     total_size = fields["totalSize"]
     chunk_size = fields["chunkSize"]
@@ -221,6 +229,11 @@ def parse_vega_fragment(value, obj):
                 raise Rejected("object.chunk does not match raw Vega frame data")
             chunk = raw_chunk
         elif len(decoded_chunk) == chunk_size + 2 and reason != 13:
+            if reason in (4, 6):
+                embedded = int.from_bytes(decoded_chunk[:2], "little")
+                if address is not None and address != embedded:
+                    raise Rejected("Conflicting Modbus start addresses")
+                address = embedded
             chunk = decoded_chunk[2:]
         else:
             chunk = decoded_chunk
@@ -231,7 +244,7 @@ def parse_vega_fragment(value, obj):
 
     if packet_count == 0 or packet_index >= packet_count:
         raise Rejected("Invalid Vega packet index or count")
-    return reason, setting, total_size, packet_count, packet_index, chunk
+    return reason, setting, total_size, packet_count, packet_index, address, chunk
 
 
 def words_from_chunk(data):
@@ -267,7 +280,7 @@ class ChirpStackFragments:
         self.pending = {}
 
     def add(self, dev_eui, device_name, reason, setting, total_size, packet_count,
-            packet_index, chunk, event_id, observed_at, payload):
+            packet_index, chunk, event_id, observed_at, payload, start_address=None):
         now = time.monotonic()
         self.pending = {
             key: frame for key, frame in self.pending.items()
@@ -275,7 +288,7 @@ class ChirpStackFragments:
         }
         key = (dev_eui.lower(), setting)
         frame = self.pending.get(key)
-        metadata = (device_name, reason, total_size, packet_count)
+        metadata = (device_name, reason, total_size, packet_count, start_address)
         if frame and frame["metadata"] != metadata:
             if packet_index != 0:
                 del self.pending[key]
@@ -376,12 +389,14 @@ def decode_chirpstack(topic, value, fragments=None, payload=b""):
         raise Rejected("Invalid object.setting")
 
     payload_sha256 = None
+    start_address = None
     if reason != 13:
         if fragments is None:
             raise Rejected("Fragment reassembly is required for reason != 13")
         (frame_reason, setting, total_size, packet_count, packet_index,
-         chunk) = parse_vega_fragment(value, obj)
-        if total_size is None or not 1 <= total_size <= 250:
+         start_address, chunk) = parse_vega_fragment(value, obj)
+        # 125 words, plus the optional Modbus RTU header and CRC.
+        if total_size is None or not 1 <= total_size <= 255:
             raise Rejected("Invalid object.totalSize")
         if packet_count is None or not 1 <= packet_count <= MAX_FRAGMENT_COUNT:
             raise Rejected("Invalid object.packetCount")
@@ -391,7 +406,7 @@ def decode_chirpstack(topic, value, fragments=None, payload=b""):
             raise Rejected("Invalid Vega fragment size")
         assembled = fragments.add(
             dev_eui, device_name, frame_reason, setting, total_size, packet_count, packet_index,
-            chunk, deduplication_id, timestamp, payload,
+            chunk, deduplication_id, timestamp, payload, start_address,
         )
         if assembled is None:
             return None
@@ -418,6 +433,7 @@ def decode_chirpstack(topic, value, fragments=None, payload=b""):
         "device_id": device_name,
         "device_eui": dev_eui.lower(),
         "setting": setting,
+        "start_address": start_address,
         "poll_id": f"setting-{setting}",
         "observed_at": timestamp,
         "words": words,
@@ -539,7 +555,8 @@ class Transformer:
             )
             if "setting" in event and "device_eui" in event:
                 route = self.templates.resolve_setting(
-                    device, event["device_eui"], event["setting"], event["observed_at"]
+                    device, event["device_eui"], event["setting"], event["observed_at"],
+                    start_address=event.get("start_address"),
                 )
                 poll = route.poll_id or poll
             else:

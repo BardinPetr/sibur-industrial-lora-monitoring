@@ -16,12 +16,15 @@ else:
 # running an old archive cannot accidentally publish to an imported room.
 FIRST_SETTING = 16
 ROOMS = LOCATION_PATHS + """
-    SELECT r.id, r.code, array_to_string(paths.codes, '.'), count(DISTINCT i.id), count(*)
+    SELECT r.id, r.code, array_to_string(paths.codes, '.'), count(DISTINCT i.id),
+           count(DISTINCT (i.id,s.slot_number)), array_agg(DISTINCT d.device_eui)
+               FILTER (WHERE d.map_sha256='simulator')
     FROM telemetry.location r
     JOIN paths ON paths.id=r.id
     JOIN telemetry.location l ON l.id=r.id OR (l.parent_id=r.id AND l.type='cabinet')
     JOIN telemetry.instance i ON i.location_id=l.id AND i.valid_to IS NULL
     JOIN telemetry.slot s ON s.template_id=i.template_id
+    LEFT JOIN telemetry.device_setting d ON d.instance_id=i.id AND d.valid_to IS NULL
     WHERE r.type='room'
     GROUP BY r.id, paths.codes
     HAVING NOT EXISTS (
@@ -35,10 +38,20 @@ ROOMS = LOCATION_PATHS + """
 """
 
 
+LEGACY_RADIOS = {"0011223344556601": "si23-demo-a", "0011223344556602": "si23-demo-b"}
+
+
+def room_radios(room_id, current):
+    # A locally administered EUI per room prevents identical Modbus addresses
+    # in two rooms from sharing a simulated device. Preserve existing pairs.
+    legacy = {key: name for key, name in LEGACY_RADIOS.items() if key in (current or [])}
+    return legacy or {f"02000000{room_id:08x}": f"si23-sim-{room_id}"}
+
+
 def rooms():
     with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=3) as conn:
-        return [dict(id=i, code=code, path=path, blocks=n, points=p)
-                for i, code, path, n, p in conn.execute(ROOMS)]
+        return [dict(id=i, code=code, path=path, blocks=n, points=p, radios=room_radios(i, current))
+                for i, code, path, n, p, current in conn.execute(ROOMS)]
 
 
 def bind_room(room_id, devices):
@@ -66,7 +79,7 @@ def bind_room(room_id, devices):
         used = {eui: set() for eui in devices}
         active = {}
         for eui, name, number, instance, origin, width, order, current in bindings:
-            if eui in used and number >= FIRST_SETTING:
+            if eui in used and number is not None and number >= FIRST_SETTING:
                 used[eui].add(number)
             if not current:
                 continue
@@ -76,6 +89,9 @@ def bind_room(room_id, devices):
             if origin == "simulator":
                 active[instance] = (eui, number, width, order)
 
+        # Keep existing plans, including older rooms split across two radios.
+        # All new blocks of a room use the same radio regardless of gateway.
+        primary = next(iter(devices))
         # One Vega poll per actual block. Never recycle old setting numbers for
         # a different block, even after an operator has removed its binding.
         for instance, template_id, base in blocks:
@@ -88,7 +104,7 @@ def bind_room(room_id, devices):
                 if count != width or order != "high_first":
                     raise HTTPException(409, "Параметры опроса изменились. Проверьте привязку симулятора.")
             else:
-                eui = min(used, key=lambda key: len(used[key]))
+                eui = primary
                 number = next((n for n in range(FIRST_SETTING, 256) if n not in used[eui]), None)
                 if number is None:
                     raise HTTPException(409, "Для карты не хватает свободных номеров опросов СИ-23.")
